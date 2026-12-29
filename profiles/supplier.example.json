@@ -1,0 +1,14 @@
+{
+  "profile": "demo",
+  "revision": 0,
+  "name": "Поставка канцтоваров",
+  "selection": {
+    "terms": ["канцеляр", "карандаш"],
+    "exclude": ["ремонт"],
+    "filters": {"min": "30000", "max": "600000", "max_offers": 2},
+    "pages": 3,
+    "top": 10,
+    "min_hours": 2
+  },
+  "preferences": "Проверять состав всего лота и стоимость доставки."
+}

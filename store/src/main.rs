@@ -1,0 +1,254 @@
+//! The store process is the only owner of the data volume.
+mod sqlite;
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use common::*;
+use serde_json::{Value, json};
+use std::{
+    env,
+    sync::{Arc, Mutex},
+};
+use url::Url;
+
+#[derive(Debug)]
+enum Fault {
+    Input(String),
+    Conflict,
+    Missing,
+}
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(m) => f.write_str(m),
+            Self::Conflict => f.write_str(
+                "Версия изменилась. Прочитайте актуальные данные и согласуйте изменения.",
+            ),
+            Self::Missing => f.write_str("Профиль или карточка не найдены"),
+        }
+    }
+}
+impl std::error::Error for Fault {}
+fn bad(m: impl ToString) -> Fault {
+    Fault::Input(m.to_string())
+}
+
+struct Snapshot {
+    id: String,
+    kind: String,
+    observed_at: String,
+    data: Value,
+}
+
+/// Implement this boundary with a different adapter for a server deployment.
+/// Mutations with a revision must check it atomically, including concurrent creates.
+trait Repository: Send {
+    fn profiles(&self, offset: u32) -> Result<Value>;
+    fn profile(&self, key: &str) -> Result<Value>;
+    fn save_profile(&mut self, p: Supplier) -> Result<Value>;
+    fn prices(&self, p: ProfilePage) -> Result<Value>;
+    fn set_prices(&mut self, p: PriceBatch) -> Result<Value>;
+    fn feedback(&self, p: ProfilePage) -> Result<Value>;
+    fn add_feedback(&mut self, f: Feedback) -> Result<Value>;
+    fn record(&mut self, events: Vec<Snapshot>) -> Result<()>;
+    fn history(&self, q: History) -> Result<Value>;
+    fn board(&self, b: Board) -> Result<Value>;
+    fn card_history(&self, k: CardKey) -> Result<Value>;
+    fn save_card(&mut self, c: Card) -> Result<Value>;
+}
+
+fn valid_key(s: &str) -> bool {
+    (1..=80).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+}
+fn valid_url(s: &str) -> bool {
+    s.len() <= 2048
+        && !s.chars().any(char::is_control)
+        && Url::parse(s).is_ok_and(|u| {
+            matches!(u.scheme(), "https" | "http")
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
+}
+fn required(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= max
+}
+
+fn snapshots(mut body: Value) -> Result<Vec<Snapshot>> {
+    let kind = body["kind"].as_str().context("Нет типа снимка")?.to_owned();
+    ensure!(
+        matches!(kind.as_str(), "summary" | "detail" | "offers"),
+        bad("Неизвестный тип")
+    );
+    let observed_at = body["observed_at"]
+        .as_str()
+        .context("Нет времени")?
+        .to_owned();
+    let rows = body["rows"].as_array_mut().context("Нет строк")?;
+    ensure!(rows.len() <= 100, bad("Слишком много записей"));
+    rows.drain(..)
+        .map(|mut row| {
+            let id = row["id"].as_str().context("Нет ID")?.to_owned();
+            ensure!(valid_key(&id), bad("Неверный ID"));
+            let obj = row.as_object_mut().context("Ожидается объект")?;
+            for key in ["source", "fetched_utc", "matched_by"] {
+                obj.remove(key);
+            }
+            Ok(Snapshot {
+                id,
+                kind: kind.clone(),
+                observed_at: observed_at.clone(),
+                data: row,
+            })
+        })
+        .collect()
+}
+
+fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
+    macro_rules! decode {
+        ($t:ty) => {
+            serde_json::from_value::<$t>(body).map_err(bad)?
+        };
+    }
+    if !matches!(op, "observe" | "history" | "profiles") {
+        ensure!(
+            body["profile"].as_str().is_some_and(valid_key),
+            bad("Нужен ключ profile из латинских букв, цифр, точки, дефиса или подчёркивания")
+        );
+    }
+    if matches!(
+        op,
+        "card_save" | "card_history" | "history" | "feedback_add"
+    ) {
+        ensure!(
+            body["id"].as_str().is_some_and(valid_key),
+            bad("Неверный id")
+        );
+    }
+    match op {
+        "profiles" => repo.profiles(decode!(Page).offset),
+        "profile_get" => repo.profile(&decode!(ProfileKey).profile),
+        "profile_save" => {
+            let p = decode!(Supplier);
+            ensure!(
+                required(&p.name, 160) && p.preferences.len() <= 8192,
+                bad("Проверьте название и предпочтения")
+            );
+            repo.save_profile(p)
+        }
+        "price_list" => repo.prices(decode!(ProfilePage)),
+        "price_upsert" => {
+            let batch = decode!(PriceBatch);
+            ensure!(
+                (1..=100).contains(&batch.items.len()),
+                bad("Нужно 1–100 позиций")
+            );
+            let mut seen = std::collections::HashSet::new();
+            for i in &batch.items {
+                ensure!(
+                    required(&i.sku, 120)
+                        && seen.insert(&i.sku)
+                        && required(&i.name, 300)
+                        && required(&i.unit, 40)
+                        && i.unit_kopecks > 0
+                        && chrono::NaiveDate::parse_from_str(&i.as_of, "%Y-%m-%d").is_ok(),
+                    bad("Проверьте SKU, название, единицу, стоимость в копейках, дату и дубли")
+                );
+            }
+            repo.set_prices(batch)
+        }
+        "feedback_list" => repo.feedback(decode!(ProfilePage)),
+        "feedback_add" => repo.add_feedback(decode!(Feedback)),
+        "observe" => {
+            repo.record(snapshots(body)?)?;
+            Ok(json!({"ok":true}))
+        }
+        "history" => {
+            let h = decode!(History);
+            ensure!(
+                matches!(
+                    h.kind.as_deref(),
+                    None | Some("summary" | "detail" | "offers")
+                ) && (1..=50).contains(&h.limit.unwrap_or(10)),
+                bad("Проверьте kind и limit")
+            );
+            repo.history(h)
+        }
+        "board" => repo.board(decode!(Board)),
+        "card_history" => repo.card_history(decode!(CardKey)),
+        "card_save" => {
+            let c = decode!(Card);
+            ensure!(
+                required(&c.title, 500)
+                    && valid_url(&c.url)
+                    && c.decision_url.as_deref().is_none_or(valid_url),
+                bad("Нужны название и полноценные HTTP(S)-ссылки без учётных данных")
+            );
+            ensure!(
+                c.stage != Stage::Completed || c.result.is_some(),
+                bad("Укажите фактический результат договора")
+            );
+            if let Some(r) = &c.result {
+                ensure!(
+                    required(&r.summary, 4000) && r.evidence_url.as_deref().is_none_or(valid_url),
+                    bad("Проверьте результат договора и ссылку")
+                );
+            }
+            repo.save_card(c)
+        }
+        _ => Err(Fault::Missing.into()),
+    }
+}
+type Db = Arc<Mutex<Box<dyn Repository>>>;
+async fn request(
+    State(db): State<Db>,
+    Path(op): Path<String>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let task = tokio::task::spawn_blocking(move || {
+        let mut locked = db.lock().map_err(|_| anyhow::anyhow!("storage lock"))?;
+        handle(locked.as_mut(), &op, body)
+    })
+    .await;
+    match task {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)),
+        Ok(Err(e)) if e.is::<Fault>() => {
+            let code = match e.downcast_ref::<Fault>() {
+                Some(Fault::Conflict) => StatusCode::CONFLICT,
+                Some(Fault::Missing) => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (code, Json(json!({"error":e.to_string()})))
+        }
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Сбой локального хранилища"})),
+        ),
+    }
+}
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("health") {
+        std::net::TcpStream::connect("127.0.0.1:8081")?;
+        return Ok(());
+    }
+    let db: Db = Arc::new(Mutex::new(Box::new(sqlite::Sqlite::open(
+        "/data/zakupki.sqlite3",
+    )?)));
+    let app = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/v1/{op}", post(request))
+        .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
+        .with_state(db);
+    axum::serve(tokio::net::TcpListener::bind("0.0.0.0:8081").await?, app).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

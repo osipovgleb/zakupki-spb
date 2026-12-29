@@ -1,0 +1,18 @@
+[workspace]
+members = ["common", "registry", "mcp", "store"]
+resolver = "3"
+
+[workspace.dependencies]
+common = { path = "common" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+anyhow = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

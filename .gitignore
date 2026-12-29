@@ -1,0 +1,14 @@
+/target/
+/.env*
+!.env.example
+.DS_Store
+*.sqlite*
+*.db*
+*.log
+*.zip
+*.csv
+*.xlsx
+/private/
+/data/
+/profiles/*
+!/profiles/*.example.json

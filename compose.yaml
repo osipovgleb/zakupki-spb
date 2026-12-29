@@ -1,0 +1,45 @@
+x-common: &base
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 4s
+x-health: &probe
+  start_period: 2s
+  interval: 10s
+  timeout: 3s
+  retries: 4
+services:
+  registry:
+    <<: *base
+    build: {context: ., target: registry}
+    networks: [registry_api, outbound]
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/registry", "health"]
+  store:
+    <<: *base
+    build: {context: ., target: store}
+    networks: [store_api]
+    volumes: ["data:/data"]
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/store", "health"]
+  mcp:
+    <<: *base
+    build: {context: ., target: mcp}
+    networks: [local, registry_api, store_api]
+    depends_on:
+      registry: {condition: service_healthy}
+      store: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8787}:8787"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/mcp", "health"]
+networks:
+  registry_api: {internal: true}
+  store_api: {internal: true}
+  local: {}
+  outbound: {}
+volumes:
+  data: {}
