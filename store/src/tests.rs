@@ -122,3 +122,54 @@ fn links_are_data_only() {
         assert!(handle(&mut db, "card_save", c).is_err())
     }
 }
+
+#[test]
+fn share_roles_and_link_one_card() {
+    let mut db = db();
+    let a = json!({"name":"Снабженец","model":"local","prompt":"Сверь цены","revision":0});
+    let mut saved = handle(&mut db, "role_save", a.clone()).unwrap();
+    assert!(handle(&mut db, "role_save", a).is_err());
+    saved["model"] = json!("another");
+    assert_eq!(handle(&mut db, "role_save", saved).unwrap()["revision"], 2);
+    assert_eq!(
+        handle(&mut db, "roles", json!({})).unwrap()["items"][0]["model"],
+        "another"
+    );
+    handle(
+        &mut db,
+        "view_save",
+        json!({"name":"Проблемы","query":"tag:нет-цены","revision":0}),
+    )
+    .unwrap();
+    handle(&mut db, "card_save", card()).unwrap();
+    let link = json!({"task":8,"id":"123","profile":"office"});
+    handle(&mut db, "link", link.clone()).unwrap();
+    assert!(handle(&mut db, "link", link.clone()).is_err());
+    handle(&mut db, "run_record", json!({"task":8,"output":"Тест"})).unwrap();
+    let v = handle(&mut db, "task_context", json!({"task":8})).unwrap();
+    assert_eq!(v["runs"][0]["output"], "Тест");
+    assert_eq!(v["card"]["id"], "123");
+    assert_eq!(v["card"]["revision"], 1);
+}
+
+#[test]
+fn migration_preserves_first_version() {
+    let path = std::env::temp_dir().join(format!("zakaz-migration-{}.sqlite", std::process::id()));
+    let first = rusqlite::Connection::open(&path).unwrap();
+    first
+        .execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    first
+        .execute(
+            "INSERT INTO profiles VALUES ('before',1,'{\"profile\":\"before\"}')",
+            [],
+        )
+        .unwrap();
+    drop(first);
+    for _ in 0..2 {
+        let db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(db.profile("before").unwrap()["profile"], "before");
+        assert_eq!(db.settings("view").unwrap()["items"], json!([]));
+    }
+    std::fs::remove_file(path).unwrap();
+}

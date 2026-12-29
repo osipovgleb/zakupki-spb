@@ -8,6 +8,7 @@ RUN --mount=type=cache,id=zakupki-crates,target=/usr/local/cargo/registry,sharin
     --mount=type=cache,id=zakupki-target,target=/app/target,sharing=locked \
     set -eu; target="$(uname -m)-unknown-linux-musl"; \
     cargo build --release --workspace --locked --target "$target"; \
+    cp "target/$target/release/zakupki-agents" /agents; \
     cp "target/$target/release/zakupki-registry" /registry; \
     cp "target/$target/release/zakupki-store" /store; mkdir /empty; touch /empty/.keep; \
     cp "target/$target/release/zakupki-mcp" /mcp
@@ -27,3 +28,8 @@ COPY --from=build /store /store
 COPY --from=build --chown=65532:65532 /empty /data
 USER 65532:65532
 ENTRYPOINT ["/store"]
+
+FROM scratch AS agents
+COPY --from=build /agents /agents
+USER 65532:65532
+ENTRYPOINT ["/agents"]

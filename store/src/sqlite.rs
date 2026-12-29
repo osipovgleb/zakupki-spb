@@ -35,12 +35,17 @@ impl Sqlite {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=1).contains(&version),
+            (0..=2).contains(&version),
             "Unsupported database version {version}"
         );
         if version == 0 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("../migrations/001.sql"))?;
+            tx.commit()?;
+        }
+        if version < 2 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/002.sql"))?;
             tx.commit()?;
         }
         Ok(Self(db))
@@ -59,6 +64,60 @@ impl Sqlite {
 }
 
 impl Repository for Sqlite {
+    fn settings(&self, kind: &str) -> Result<Value> {
+        let items = read_many(
+            &self.0,
+            "SELECT body FROM workspace_settings WHERE kind=?1 ORDER BY name",
+            [kind],
+        )?;
+        Ok(json!({"items":items}))
+    }
+    fn save_setting(&mut self, kind: &str, mut body: Value) -> Result<Value> {
+        let old = body["revision"].as_u64().ok_or(Fault::Conflict)?;
+        ensure!(old < u32::MAX as u64, Fault::Conflict);
+        body["revision"] = json!(old + 1);
+        let name = body["name"].as_str().unwrap_or("").trim().to_owned();
+        body["name"] = json!(name);
+        let data = serde_json::to_string(&body)?;
+        let n = if old == 0 {
+            self.0.execute("INSERT INTO workspace_settings(kind,name,revision,body) VALUES(?1,?2,1,?3) ON CONFLICT DO NOTHING",params![kind,name,data])?
+        } else {
+            self.0.execute("UPDATE workspace_settings SET body=?3, revision=revision+1 WHERE kind=?1 AND name=?2 AND revision=?4",params![kind,name,data,old as u32])?
+        };
+        ensure!(n == 1, Fault::Conflict);
+        Ok(body)
+    }
+    fn link(&mut self, k: CardKey, task: Option<i64>, previous: Option<i64>) -> Result<Value> {
+        if let Some(id) = task {
+            let n=self.0.execute("INSERT INTO kanzo_links(task,profile,purchase) SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM cards WHERE profile=?2 AND purchase=?3) ON CONFLICT(profile,purchase) DO UPDATE SET task=excluded.task WHERE kanzo_links.task=?4",params![id,k.profile,k.id,previous])?;
+            ensure!(n == 1, Fault::Conflict);
+        }
+        let id = self
+            .0
+            .query_row(
+                "SELECT task FROM kanzo_links WHERE profile=?1 AND purchase=?2",
+                params![k.profile, k.id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(json!({"task":id}))
+    }
+    fn context(&self, task: i64) -> Result<Value> {
+        let card=read_many(&self.0,"SELECT c.body,c.recorded_at FROM cards c JOIN kanzo_links l ON l.profile=c.profile AND l.purchase=c.purchase WHERE l.task=?1 ORDER BY c.revision DESC LIMIT 1",[task])?.pop();
+        let runs = read_many(
+            &self.0,
+            "SELECT body, recorded_at FROM agent_runs WHERE task=?1 ORDER BY seq DESC LIMIT 20",
+            [task],
+        )?;
+        Ok(json!({"card":card,"runs":runs}))
+    }
+    fn save_run(&mut self, task: i64, body: Value) -> Result<Value> {
+        self.0.execute(
+            "INSERT INTO agent_runs(task,body) VALUES(?1,?2)",
+            params![task, serde_json::to_string(&body)?],
+        )?;
+        Ok(json!({"run":self.0.last_insert_rowid()}))
+    }
     fn profiles(&self, offset: u32) -> Result<Value> {
         let entries = read_many(
             &self.0,

@@ -1,4 +1,4 @@
-//! Server-rendered board for the same local data as MCP. No cookies or browser scripts.
+//! Purchase and contract register behind the Kanzo workspace. No cookies or browser scripts.
 use super::Gateway;
 use anyhow::{Result, ensure};
 use axum::{
@@ -7,21 +7,21 @@ use axum::{
     http::{Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const STAGES: [(&str, &str, usize); 9] = [
-    ("inbox", "Входящие", 0),
-    ("review", "Оценка", 1),
-    ("bid", "Участвуем", 1),
-    ("submitted", "Оферта подана", 2),
-    ("won", "Выиграли", 2),
-    ("executing", "Исполнение", 3),
-    ("completed", "Выполнено", 4),
-    ("skipped", "Пропускаем", 4),
-    ("lost", "Не выиграли", 4),
+const STAGES: [(&str, &str); 9] = [
+    ("inbox", "Входящие"),
+    ("review", "Оценка"),
+    ("bid", "Участвуем"),
+    ("submitted", "Оферта подана"),
+    ("won", "Выиграли"),
+    ("executing", "Исполнение"),
+    ("completed", "Выполнено"),
+    ("skipped", "Пропускаем"),
+    ("lost", "Не выиграли"),
 ];
 
 fn h(s: &str) -> String {
@@ -36,7 +36,7 @@ fn val(v: &Value, key: &str) -> String {
 }
 fn layout(body: &str) -> Html<String> {
     Html(format!(
-        r##"<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Закупки · Санкт-Петербург</title><style>{}</style><body><header><a class="brand" href="/"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#126451"/><path d="M8 9h4v15H8zm6 0h4v9h-4zm6 0h4v12h-4z" fill="white"/></svg>Закупки <span>Санкт-Петербург</span></a><a href="/profile">Создать профиль</a></header><main>{body}</main></body></html>"##,
+        r##"<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Закупки · Санкт-Петербург</title><style>{}</style><body><header><a class="brand" href="/"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#126451"/><path d="M8 9h4v15H8zm6 0h4v9h-4zm6 0h4v12h-4z" fill="white"/></svg>Kanzo <span>К доске закупок</span></a><a href="/profile">Создать профиль</a></header><main>{body}</main></body></html>"##,
         include_str!("board.css")
     ))
 }
@@ -80,7 +80,8 @@ async fn local_only(req: Request, next: Next) -> Response {
 
 pub fn router(g: Gateway) -> Router {
     Router::new()
-        .route("/", get(home))
+        .route("/purchases", get(home))
+        .route("/publish", post(publish))
         .route("/edit", get(edit).post(save))
         .route(
             "/profile",
@@ -91,7 +92,7 @@ pub fn router(g: Gateway) -> Router {
         .with_state(g)
 }
 fn profile_form() -> &'static str {
-    r#"<section><small>ПРОФИЛЬ ПОСТАВЩИКА</small><h1>Создайте свою доску</h1><p>Сохраняйте ссылки на закупки, решения об участии и результаты договоров. Позже агент сможет настроить фильтры профиля.</p><form action="/profile" method="post"><label>Название<input required name="name" maxlength="160" placeholder="Например, Поставка канцтоваров"></label><label>Ключ профиля<input required name="profile" pattern="[A-Za-z0-9_.\-]{1,80}" placeholder="office" value="local"></label><p>Латинские буквы, цифры, точка, дефис или подчёркивание. Ключ понадобится агенту.</p><button>Создать доску</button></form></section>"#
+    r#"<section><small>ПРОФИЛЬ ПОСТАВЩИКА</small><h1>Создайте профиль поставщика</h1><p>Сохраняйте ссылки на закупки, решения об участии и результаты договоров. Позже агент сможет настроить фильтры профиля.</p><form action="/profile" method="post"><label>Название<input required name="name" maxlength="160" placeholder="Например, Поставка канцтоваров"></label><label>Ключ профиля<input required name="profile" pattern="[A-Za-z0-9_.\-]{1,80}" placeholder="office" value="local"></label><p>Латинские буквы, цифры, точка, дефис или подчёркивание. Ключ понадобится агенту.</p><button>Создать профиль</button></form></section>"#
 }
 #[derive(Deserialize)]
 struct NewProfile {
@@ -106,7 +107,7 @@ async fn create_profile(State(g): State<Gateway>, Form(a): Form<NewProfile>) -> 
         )
         .await
     {
-        Ok(_) => Redirect::to(&format!("/?profile={}", a.profile)).into_response(),
+        Ok(_) => Redirect::to(&format!("/purchases?profile={}", a.profile)).into_response(),
         Err(e) => error(e),
     }
 }
@@ -171,45 +172,39 @@ async fn dashboard(g: &Gateway, q: View) -> Result<String> {
         let pk = val(p, "profile");
         let current = if pk == key { "current" } else { "" };
         nav += &format!(
-            r#"<a class="{current}" href="/?profile={pk}">{}</a>"#,
+            r#"<a class="{current}" href="/purchases?profile={pk}">{}</a>"#,
             val(p, "name")
         );
     }
     let mut out = format!(
-        r#"<div class="row"><h1>Доска закупок</h1><a class="button" href="/edit?profile={key}">＋ Добавить закупку</a></div><nav>{nav}</nav><div class="board">"#
+        r#"<div class="row"><h1>Закупки и договоры</h1><a class="button" href="/edit?profile={key}">＋ Добавить закупку</a></div><nav>{nav}</nav><div class="register">"#
     );
-    let mut columns: [Vec<String>; 5] = Default::default();
     if let Some(items) = data["items"].as_array() {
+        if items.is_empty() {
+            out += "<p>В этом профиле пока нет закупок. Добавьте первую по ссылке или попросите агента подобрать подходящие.</p>";
+        }
         for card in items {
-            let Some(&(_, label, column)) = STAGES.iter().find(|s| s.0 == card["stage"]) else {
+            let Some(&(_, label)) = STAGES.iter().find(|s| s.0 == card["stage"]) else {
                 continue;
             };
             let id = val(card, "id");
             let note = outcome(card);
-            columns[column].push(format!(r#"<article><small>{label} · {id}</small><h3><a href="/edit?profile={key}&amp;id={id}">{}</a></h3><p>{note}</p><div class="row"><a rel="noreferrer" target="_blank" href="{}">Источник ↗</a><a href="/edit?profile={key}&amp;id={id}">Изменить</a></div></article>"#,val(card,"title"),val(card,"url")));
+            out += &format!(
+                r#"<article><div><small>{label} · {id}</small><h3><a href="/edit?profile={key}&amp;id={id}">{}</a></h3><a rel="noreferrer" target="_blank" href="{}">Реестр ↗</a></div><p>{note}</p><form method="post" action="/publish"><input type="hidden" name="profile" value="{key}"><input type="hidden" name="id" value="{id}"><button>В Kanzo →</button></form></article>"#,
+                val(card, "title"),
+                val(card, "url")
+            );
         }
-    }
-    for (i, label) in ["Входящие", "Решение", "Оферты", "Исполнение", "Архив"]
-        .iter()
-        .enumerate()
-    {
-        let count = columns[i].len();
-        let content = if count == 0 {
-            "<div class='placeholder'>Нет карточек</div>".into()
-        } else {
-            columns[i].join("")
-        };
-        out += &format!("<div class='lane'><h2>{label}<span>{count}</span></h2>{content}</div>");
     }
     out += "</div><nav>";
     if q.offset > 0 {
         out += &format!(
-            "<a href='/?profile={key}&amp;offset={}'>← Назад</a>",
+            "<a href='/purchases?profile={key}&amp;offset={}'>← Назад</a>",
             q.offset.saturating_sub(100)
         )
     }
     if let Some(n) = data["next_offset"].as_u64() {
-        out += &format!("<a href='/?profile={key}&amp;offset={n}'>Дальше →</a>")
+        out += &format!("<a href='/purchases?profile={key}&amp;offset={n}'>Дальше →</a>")
     }
     out += "</nav><footer>Изменения сохраняются в локальной базе. Для просмотра изменений агента обновите страницу.</footer>";
     Ok(out)
@@ -251,7 +246,7 @@ async fn edit(State(g): State<Gateway>, Query(q): Query<View>) -> Response {
         history["items"][0].clone()
     };
     let mut options = String::new();
-    for (k, label, _) in STAGES {
+    for (k, label) in STAGES {
         options += &format!(
             "<option value='{k}' {}>{label}</option>",
             if c["stage"] == k { "selected" } else { "" }
@@ -265,7 +260,7 @@ async fn edit(State(g): State<Gateway>, Query(q): Query<View>) -> Response {
     };
     let readonly = if q.id.is_empty() { "" } else { "readonly" };
     let r = &c["result"];
-    layout(&format!(r#"<section><a href="/?profile={profile}">← К доске</a><h1>{title}</h1>
+    layout(&format!(r#"<section><a href="/purchases?profile={profile}">← К закупкам</a><h1>{title}</h1>
     <form action="/edit" method="post">
     <input type="hidden" name="profile" value="{profile}"><input type="hidden" name="revision" value="{}">
     <label>Ссылка на закупку<input type="url" name="url" value="{}" required placeholder="https://…"></label>
@@ -344,13 +339,20 @@ fn build_card(a: &Edit) -> Result<Value> {
         json!({"profile":a.profile,"id":id,"title":a.title,"url":a.url,"revision":a.revision,"stage":a.stage,"decision":a.decision,"decision_url":optional(&a.decision_url),"result":result}),
     )
 }
+async fn publish(State(g): State<Gateway>, Form(k): Form<common::CardKey>) -> Response {
+    match g.publish(json!(k)).await {
+        Ok(v) => Redirect::to(&format!("/#all/{}", v["task"])).into_response(),
+        Err(e) => error(e),
+    }
+}
 async fn save(State(g): State<Gateway>, Form(a): Form<Edit>) -> Response {
     let card = match build_card(&a) {
         Ok(c) => c,
         Err(e) => return error(e),
     };
     match g.dispatch("card_save", card).await {
-        Ok(_) => Redirect::to(&format!("/?profile={}", a.profile)).into_response(),
+        Ok(v) if v["kanzo_warning"].is_string()=>layout(&format!("<section><h1>Закупка сохранена</h1><p>{}</p><a href=\"/purchases\">Вернуться в журнал и повторить привязку</a></section>",val(&v,"kanzo_warning"))).into_response(),
+        Ok(_) => Redirect::to(&format!("/purchases?profile={}", a.profile)).into_response(),
         Err(e) => error(e),
     }
 }

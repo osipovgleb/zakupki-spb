@@ -12,3 +12,5 @@
 /data/
 /profiles/*
 !/profiles/*.example.json
+
+/.local/

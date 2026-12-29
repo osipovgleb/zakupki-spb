@@ -254,3 +254,44 @@ pub struct Board {
 pub struct Page {
     pub offset: u32,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    pub name: String,
+    pub model: String,
+    pub prompt: String,
+    pub revision: u32,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedView {
+    pub name: String,
+    /// Kanzo filter expression, e.g. tag:выборгский tag:нет-цены
+    pub query: String,
+    pub revision: u32,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskId {
+    pub task: i64,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KanzoBoard {
+    pub query: Option<String>,
+    pub project: Option<String>,
+}
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskEdit {
+    pub task: i64,
+    /// One of todo, doing, review, done. This is a work status, never a contract decision.
+    pub status: Option<String>,
+    /// Replacement list of Kanzo tags. Omit to preserve.
+    pub tags: Option<Vec<String>>,
+    pub comment: Option<String>,
+}
+#[derive(Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}

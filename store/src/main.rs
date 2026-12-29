@@ -47,6 +47,11 @@ struct Snapshot {
 /// Implement this boundary with a different adapter for a server deployment.
 /// Mutations with a revision must check it atomically, including concurrent creates.
 trait Repository: Send {
+    fn settings(&self, kind: &str) -> Result<Value>;
+    fn save_setting(&mut self, kind: &str, body: Value) -> Result<Value>;
+    fn link(&mut self, key: CardKey, task: Option<i64>, previous: Option<i64>) -> Result<Value>;
+    fn context(&self, task: i64) -> Result<Value>;
+    fn save_run(&mut self, task: i64, body: Value) -> Result<Value>;
     fn profiles(&self, offset: u32) -> Result<Value>;
     fn profile(&self, key: &str) -> Result<Value>;
     fn save_profile(&mut self, p: Supplier) -> Result<Value>;
@@ -115,6 +120,44 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         ($t:ty) => {
             serde_json::from_value::<$t>(body).map_err(bad)?
         };
+    }
+    match op {
+        "roles" => return repo.settings("role"),
+        "views" => return repo.settings("view"),
+        "role_save" => {
+            let r = decode!(Role);
+            ensure!(
+                required(&r.name, 80) && required(&r.model, 180) && required(&r.prompt, 8000),
+                bad("Проверьте имя, модель и базовый промпт")
+            );
+            return repo.save_setting("role", json!(r));
+        }
+        "view_save" => {
+            let v = decode!(SavedView);
+            ensure!(
+                required(&v.name, 80) && required(&v.query, 512),
+                bad("Нужны название и фильтр Kanzo")
+            );
+            return repo.save_setting("view", json!(v));
+        }
+        "task_context" => return repo.context(decode!(TaskId).task),
+        "run_record" => {
+            let task = body["task"].as_i64().filter(|id| *id > 0).context("task")?;
+            return repo.save_run(task, body);
+        }
+        "link" => {
+            let task = body["task"].as_i64();
+            let k = CardKey {
+                profile: body["profile"].as_str().unwrap_or_default().into(),
+                id: body["id"].as_str().unwrap_or_default().into(),
+            };
+            ensure!(
+                valid_key(&k.profile) && valid_key(&k.id) && task.is_none_or(|id| id > 0),
+                bad("Неверная ссылка на задачу")
+            );
+            return repo.link(k, task, body["replaces"].as_i64());
+        }
+        _ => {}
     }
     if !matches!(op, "observe" | "history" | "profiles") {
         ensure!(
