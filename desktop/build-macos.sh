@@ -50,6 +50,22 @@ cp "$CARGO_TARGET_DIR/release/"{zakaz-spb,zakupki-mcp,zakupki-registry,zakupki-s
 cp "$stage/kanzo/kanzo" "$bin/"
 cp "$stage/kanzo/LICENSE" "$resources/Kanzo-LICENSE.txt"
 cp DESKTOP.md "$resources/"
+# Ship the quantized Russian pack. Dictation never downloads models at runtime.
+speech="$resources/TinyASR"
+mkdir -p "$speech" .local/asr
+cp desktop/licenses/{TinyASR,TinyASR-models,Silero-VAD}.txt "$speech/"
+fetch_speech_model(){
+  local file="$1" sha="$2" archive=".local/asr/$1.gz"
+  local revision=0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+  if [[ ! -f "$archive" ]] || ! echo "$sha  $archive" | shasum -a 256 -c - >/dev/null 2>&1; then
+    curl -fsSL --retry 3 "https://huggingface.co/TelegramMessenger/TinyASR/resolve/$revision/models/$file.gz" -o "$stage/$file.gz"
+    echo "$sha  $stage/$file.gz" | shasum -a 256 -c -
+    mv "$stage/$file.gz" "$archive"
+  fi
+  gzip -dc "$archive" > "$speech/$file"
+}
+fetch_speech_model en-ru-uk.tzf 5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53
+fetch_speech_model silero_vad.onnx 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
 icons="$stage/AppIcon.iconset"
 mkdir "$icons"
 for n in 16 32 128 256 512; do

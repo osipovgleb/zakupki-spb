@@ -7,14 +7,19 @@ publish = false
 [workspace]
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tinyasr = "=0.1.0"
 tauri = { version = "2", default-features = false, features = ["wry", "custom-protocol"] }
 anyhow = "1"
 rfd = { version = "0.17", default-features = false }
 serde_json = "1"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
+
+[profile.release.package.tinyasr]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

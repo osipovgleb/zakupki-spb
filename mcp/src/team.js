@@ -25,6 +25,7 @@ function matchingNotes(r,notes){
 }
 function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveBoard,inspect,refresh,phases}){
   const personal=brief.personal,models=agentPortraits({open,body,dialog,msg}),main=$('main');
+  brief.portrait=models.portrait;
   const editor=!!globalThis.__TAURI__?.core?.invoke||!document.querySelector('meta[name=zakaz-desktop]');
   const button=(title,onclick,cls='btn')=>el('button',{type:'button',class:cls,onclick},title);
   const primary=(title,action)=>button(title,action,'btn primary');

@@ -63,6 +63,7 @@ impl Turn {
     pub(super) fn event(
         &mut self,
         thread: &str,
+        owner: &str,
         v: &Value,
         mut record: impl FnMut(&str, &str) -> Result<()>,
     ) -> Result<bool> {
@@ -76,7 +77,7 @@ impl Turn {
         let item = &p["item"];
         match v["method"].as_str().unwrap_or_default() {
             "turn/started" => self.id = p["turn"]["id"].as_str().map(String::from),
-            "item/agentMessage/delta" => progress(thread, |s| {
+            "item/agentMessage/delta" => progress(owner, |s| {
                 s.partial.push_str(p["delta"].as_str().unwrap_or(""))
             }),
             "item/started" => {
@@ -94,7 +95,7 @@ impl Turn {
                             let args = &item["arguments"];
                             if let Some(id) = args["id"].as_str() {
                                 // Batch searches have no single task. Publish the current key only.
-                                progress(thread, |s| s.research = Some(json!({"id":id})));
+                                progress(owner, |s| s.research = Some(json!({"id":id})));
                             }
                             if item["tool"] == "research_update" {
                                 "Обновляю расчёт и журнал…"
@@ -111,7 +112,7 @@ impl Turn {
                     "contextCompaction" => "Сжимаю контекст…",
                     _ => "Агент работает…",
                 };
-                progress(thread, |s| s.progress = label.into());
+                progress(owner, |s| s.progress = label.into());
             }
             "item/completed" => match item["type"].as_str().unwrap_or_default() {
                 "mcpToolCall" => {
@@ -130,7 +131,7 @@ impl Turn {
                             .question
                             .then(|| text.trim().chars().take(4000).collect());
                     }
-                    progress(thread, |s| s.partial.clear());
+                    progress(owner, |s| s.partial.clear());
                 }
                 "collabAgentToolCall" | "subAgentActivity" => {
                     let previous = self.spawned.len();
@@ -149,7 +150,7 @@ impl Turn {
                         self.spawned.insert(id.into());
                     }
                     if previous != self.spawned.len() {
-                        progress(thread, |live| live.helpers = self.spawned.len());
+                        progress(owner, |live| live.helpers = self.spawned.len());
                         record(
                             "event",
                             &format!(
@@ -219,6 +220,7 @@ mod tests {
         let mut handle = |method: &str, thread: &str, item: Value| {
             turn.event(
                 "ours",
+                "ours",
                 &json!({"method":method,"params":{"threadId":thread,"item":item}}),
                 |kind, s| {
                     rows.push((kind.to_owned(), s.to_owned()));
@@ -262,7 +264,7 @@ mod tests {
         assert_eq!(turn.spawned.len(), 2);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].1, "Ответ");
-        assert!(turn.event("ours",&json!({"method":"turn/completed","params":{"threadId":"ours","turn":{"status":"completed"}}}),|_,_| unreachable!())?);
+        assert!(turn.event("ours","ours",&json!({"method":"turn/completed","params":{"threadId":"ours","turn":{"status":"completed"}}}),|_,_| unreachable!())?);
         Ok(())
     }
     #[test]
@@ -273,7 +275,7 @@ mod tests {
         ] {
             assert!(
                 Turn::default()
-                    .event("t", &v, |_, _| unreachable!())
+                    .event("t", "t", &v, |_, _| unreachable!())
                     .is_err()
             );
         }

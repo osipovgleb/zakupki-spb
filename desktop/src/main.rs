@@ -4,6 +4,7 @@ mod cleanup;
 mod codex;
 mod schedules;
 mod services;
+mod voice;
 
 use anyhow::Result;
 use std::process::Command;
@@ -133,12 +134,19 @@ fn launch() -> Result<()> {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                voice::cancel(None);
+                if let Some(view) = window.get_webview_window("main") {
+                    let _ = view.eval("window.dispatchEvent(new Event('zakaz-chat-hidden'))");
+                }
                 let _ = window.hide();
             }
         })
         .build(tauri::generate_context!())?;
     app.run(move |app, event| match event {
-        RunEvent::Exit => drop(services::SUPERVISOR.lock().unwrap().take()),
+        RunEvent::Exit => {
+            voice::cancel(None);
+            drop(services::SUPERVISOR.lock().unwrap().take());
+        }
         RunEvent::Reopen { .. } => {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

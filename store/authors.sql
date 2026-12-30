@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS research_authors (
     FOREIGN KEY(profile,purchase,revision) REFERENCES research ON DELETE CASCADE
 );
 
+-- A specialist speaks in the lead's existing conversation.
+CREATE TABLE IF NOT EXISTS chat_speakers (
+    seq INTEGER PRIMARY KEY REFERENCES chat_messages(seq) ON DELETE CASCADE,
+    agent TEXT NOT NULL
+);
+
 -- One store connection, held exclusively for the duration of a request.
 -- Only the active desktop turn knows its reference. Never persist it.
 CREATE TEMP TABLE chat_writers (thread TEXT PRIMARY KEY, writer TEXT NOT NULL UNIQUE);

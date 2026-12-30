@@ -207,8 +207,8 @@ impl Repository for Sqlite {
                 )?
                 .pop()
                 .ok_or_else(|| super::bad("Чат не найден"))?;
-                let mut rows=read_many(&self.0,"SELECT json_object('seq',seq,'role',role,'text',message,'created_at',created_at)
-                    FROM chat_messages WHERE thread=?1 AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT 51",params![thread,before])?;
+                let mut rows=read_many(&self.0,"SELECT json_object('seq',seq,'role',role,'text',message,'created_at',created_at,'speaker',agent)
+                    FROM chat_messages LEFT JOIN chat_speakers USING(seq) WHERE thread=?1 AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT 51",params![thread,before])?;
                 chat["more"] = json!(rows.len() > 50);
                 rows.truncate(50);
                 rows.reverse();
@@ -248,6 +248,7 @@ impl Repository for Sqlite {
                 thread,
                 writer,
                 role,
+                speaker,
                 message,
             } => {
                 let tx = self
@@ -266,6 +267,12 @@ impl Repository for Sqlite {
                     "INSERT INTO chat_messages(thread,role,message) VALUES(?1,?2,?3)",
                     params![thread, role, message],
                 )?;
+                if let Some(name) = speaker {
+                    tx.execute(
+                        "INSERT INTO chat_speakers(seq,agent) VALUES(?1,?2)",
+                        params![tx.last_insert_rowid(), name],
+                    )?;
+                }
                 tx.commit()?;
                 Ok(json!({"thread":thread}))
             }

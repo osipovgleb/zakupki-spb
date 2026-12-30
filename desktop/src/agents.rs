@@ -4,6 +4,7 @@ mod delegation;
 mod workflow;
 pub(crate) use workflow::followups;
 mod links;
+mod steering;
 mod turn;
 use crate::{
     account::{self, Server},
@@ -22,6 +23,7 @@ use turn::Turn;
 
 #[derive(Default)]
 struct Live {
+    active: Option<steering::Active>,
     progress: String,
     helpers: usize,
     assignment: Option<String>,
@@ -100,6 +102,10 @@ fn history(thread: &str, before: &Value) -> Result<Value> {
         data["running"] = json!(true);
         data["progress"] = json!(state.progress);
         data["partial"] = json!(state.partial);
+        data["delegate"] = json!(state.delegate);
+        if !state.stop {
+            data["activeTurn"] = json!(state.active.as_ref().map(|a| &a.turn));
+        }
     }
     Ok(data)
 }
@@ -321,6 +327,7 @@ fn exchange(
 ) -> Result<Turn> {
     ensure!(!stopped(owner), "Работа остановлена.");
     let mut turn = Turn::default();
+    let mut steer = steering::Route::new(owner, thread, request["method"] == "turn/start");
     server.write(request)?;
     let mut stopping = None;
     loop {
@@ -336,6 +343,9 @@ fn exchange(
             stopping.is_none_or(|start| start.elapsed() < Duration::from_secs(8)),
             "Работа остановлена."
         );
+        if stopping.is_none() {
+            steer.dispatch(server)?;
+        }
         let Some(v) = server.poll()? else {
             continue;
         };
@@ -343,8 +353,14 @@ fn exchange(
             server.write(approval(&v))?;
             continue;
         }
-        if turn.event(thread, &v, &mut record)? {
+        if steer.acknowledge(&v, &mut record) {
+            continue;
+        }
+        if turn.event(thread, owner, &v, &mut record)? {
             break;
+        }
+        if let Some(id) = turn.id.as_deref() {
+            steer.bind(id);
         }
     }
     ensure!(!stopped(owner), "Работа остановлена.");
@@ -630,6 +646,7 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
         .try_read()
         .map_err(|_| anyhow::anyhow!("Идёт очистка данных."))?;
     match op {
+        "voice_start" | "voice_finish" | "voice_cancel" => crate::voice::command(op, data),
         "cleanup_preview" => crate::cleanup::preview(),
         "schedules" | "schedule_save" | "schedule_toggle" | "schedule_delete" => {
             crate::schedules::command(window, op, data)
@@ -666,6 +683,7 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
             data["thread"].as_str().context("Выберите чат")?,
             &data["before"],
         ),
+        "steer" => steering::send(&data),
         "stop" => {
             progress(
                 data["thread"].as_str().context("Выберите чат")?,

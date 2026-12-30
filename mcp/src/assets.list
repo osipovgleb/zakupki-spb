@@ -14,6 +14,7 @@ agents/research.js
 agents/models.js
 agents/content.js
 agents/task-tabs.js
+agents/composer.js
 agents.js
 board-fields.js
 ui.js

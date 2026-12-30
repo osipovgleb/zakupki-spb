@@ -34,6 +34,7 @@ pub enum Operation {
         thread: String,
         writer: Option<String>,
         role: String,
+        speaker: Option<String>,
         message: String,
     },
 }
@@ -68,10 +69,12 @@ impl Operation {
                 thread,
                 writer,
                 role,
+                speaker,
                 message,
             } => {
                 valid_key(thread)
                     && writer.as_deref().is_none_or(|w| role == "user" && valid_key(w))
+                    && speaker.as_ref().is_none_or(|name| required(name, 80))
                     && matches!(role.as_str(), "user" | "assistant" | "event" | "error")
                     && required(message, 2_000_000)
             }

@@ -34,7 +34,7 @@ fn chat_history_survives_restart_compaction_and_pagination() {
     handle(&mut db, "chat", chat.clone()).unwrap();
     assert!(handle(&mut db, "chat", chat).is_err());
     for n in 0..50 {
-        handle(&mut db,"chat",json!({"action":"append","thread":"thread-1","role":"assistant","message":format!("Ответ {n}")})).unwrap();
+        handle(&mut db,"chat",json!({"action":"append","thread":"thread-1","role":"assistant","speaker":"Закупщик","message":format!("Ответ {n}")})).unwrap();
     }
     handle(
         &mut db,
@@ -53,6 +53,8 @@ fn chat_history_survives_restart_compaction_and_pagination() {
     let page = handle(&mut db, "chat", json!({"action":"get","thread":"thread-1"})).unwrap();
     assert_eq!(page["more"], true);
     assert_eq!(page["options"], json!({"effort":"high","speed":""}));
+    assert_eq!(page["messages"][48]["speaker"], "Закупщик");
+    assert_eq!(page["messages"][49]["speaker"], Value::Null);
     assert_eq!(page["messages"][49]["role"], "event");
     let first = handle(
         &mut db,

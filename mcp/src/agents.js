@@ -161,7 +161,7 @@ function installAgents({call,dialog,body,open,msg}){
     const output=el('div',{class:'agent-reply','aria-label':'История переписки'});
     const progress=el('p',{role:'status'},'Загружаем историю…');
     const failure=el('p',{role:'status',class:'chat-error'});
-    const showError=e=>{if(active())inline?failure.textContent=error(e):report(pane,e);};
+    const showError=e=>{if(active())failure.textContent=e?error(e):'';};
     const input=text(inline?chatDrafts.get(thread)||'':'',2,'Задать следующий вопрос');
     input.setAttribute('aria-label','Сообщение агенту');
     if(inline)input.oninput=()=>{
@@ -169,52 +169,74 @@ function installAgents({call,dialog,body,open,msg}){
       else chatDrafts.delete(thread);
     };
     const access=inline||session.task?null:switches();
-    const send=button('Отправить',()=>submit(input.value.trim()==='/compact'?'compact':'send'),'btn primary');
     async function navigate(op,params){
-      if(inline)failure.textContent='';else msg('');
+      showError('');
       try{await invoke(op,params);}catch(e){showError(e);}
     }
     const reveal=url=>navigate('reveal_file',{url});
-    const codex=button('Открыть в Codex',()=>navigate('open_codex',{thread}),'btn chat-codex');
-    codex.title='Открыть этот диалог в Codex';
-    codex.append(el('span',{'aria-hidden':true},'↗'));
     const compact=button('Сжать контекст',()=>submit('compact'));
     compact.title='Команда /compact. История в приложении останется полной.';
-    const stop=button('Остановить',()=>submit('stop'));
     const older=button('Ранее',()=>update(true));
     const login=button('Войти по коду',async()=>{
       login.disabled=true;
       try{login.hidden=(await invoke('login')).signedIn;if(login.hidden)msg('Вход выполнен. Можно продолжать чат.');}
       catch(e){report(pane,e);}finally{login.disabled=false;}
     });
-    login.hidden=stop.hidden=older.hidden=true;
-    const next=inline?el('div',{class:'task-chat-composer'},input,actions(codex,send,stop)):
-      el('div',{},input,access?.panel,actions(codex,send,stop,compact,login,back?button('К исследованию',back):null,button('Все чаты',()=>chats())));
+    login.hidden=older.hidden=true;
+    let timer,busy=false,running=false,serial=0,oldest,partial,activeTurn,recipient=session.agent;
+    const visible=()=>active()&&(!inline||!pane.parentElement.hidden&&!!pane.closest('#panel.shown'));
+    const composer=chatComposer({input,invoke,openCodex:()=>navigate('open_codex',{thread}),submit,showError,visible,onChange:controls});
+    const stage=el('div',{class:'chat-stage'},output,el('div',{class:'chat-dock'},progress,failure,composer.node));
     if(!inline)pane.append(el('p',{},[describe(session),session.task?'Задача №'+session.task:''].filter(Boolean).join(' · ')));
-    pane.append(older,output,progress);
-    if(inline)pane.append(failure);
-    pane.append(next);
-    if(inline)input.onkeydown=event=>{
-      if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!send.disabled&&!send.hidden){
-        event.preventDefault();send.click();
-      }
-    };
-    let timer,busy=false,running=false,serial=0,oldest,partial;
+    pane.append(older,stage);
+    if(!inline){
+      if(access)pane.append(access.panel);
+      pane.append(actions(compact,login,back?button('К исследованию',back):null,button('Все чаты',()=>chats())));
+    }
     const seen=new Set();
+    let animated;
     function controls(){
-      send.disabled=compact.disabled=busy||running;
-      stop.disabled=busy;stop.hidden=!running;
-      send.hidden=running;compact.hidden=running;
+      composer.sync(running,busy,recipient,activeTurn);
+      compact.disabled=busy||running||composer.locked();
+      compact.hidden=running;
+    }
+    function author(name,working=false){
+      return el('strong',{class:'chat-author'},brief.portrait(name,working?'working':'still'),name);
+    }
+    function activity(result){
+      const name=result.delegate||session.agent;
+      if(result.running){
+        if(!running||name!==recipient)progress.replaceChildren(author(name,true),el('span',{}));
+        progress.lastElementChild.textContent=result.progress||'Агент работает…';
+      }else progress.replaceChildren();
+      running=!!result.running;
+      recipient=name;
+      activeTurn=result.activeTurn;
+    }
+    function animateLatest(){
+      const last=output.lastElementChild;
+      const next=running&&last?.classList.contains('assistant')?last.querySelector('.chat-author'):null;
+      const current=next?.firstElementChild.dataset.mascot===recipient?next:null;
+      if(animated===current)return;
+      if(animated?.isConnected){
+        const name=animated.firstElementChild.dataset.mascot;
+        animated.firstElementChild.replaceWith(brief.portrait(name));
+      }
+      if(current)current.firstElementChild.replaceWith(brief.portrait(recipient,'working'));
+      animated=current;
     }
     async function submit(op){
-      if(busy)return;
-      if(op==='send'&&!input.value.trim())return input.focus();
+      if(busy||composer.locked()||!visible())return;
+      if((op==='send'||op==='steer')&&!input.value.trim())return input.focus();
       busy=true;controls();
-      if(inline)failure.textContent='';else msg('');
+      showError('');
       clearTimeout(timer);serial++;
       try{
         const record=brief.tenderFor?.(session.task);
         const researchId=session.researchId||record?.id;
+        if(op==='steer'&&researchId&&decisionCommand(input.value)){
+          throw new Error('Для решения об участии дождитесь окончания проверки или откройте карточку тендера.');
+        }
         const decision=op==='send'&&researchId&&decisionCommand(input.value);
         if(decision){
           const r=await call('research_get',{id:researchId});
@@ -224,15 +246,15 @@ function installAgents({call,dialog,body,open,msg}){
           input.value='';chatDrafts.delete(thread);
           return;
         }
-        const result=await invoke(op,{thread,prompt:input.value.trim(),...(op==='send'?{...access?.values(),researchId}:{})});
+        const result=await invoke(op,{thread,prompt:input.value.trim(),...(op==='steer'?{activeTurn}:{}),...(op==='send'?{...access?.values(),researchId}:{})});
         if(!result.cancelled){
-          if(op==='send'||input.value.trim()==='/compact'){input.value='';if(inline)chatDrafts.delete(thread);}
-          if(access&&op!=='stop')access.full.checked=false;
+          if(result.saved===false)showError('Агент получил уточнение, но сохранить его в истории не удалось.');
+          if(op==='send'||op==='steer'||op==='compact'&&input.value.trim()==='/compact'){input.value='';if(inline)chatDrafts.delete(thread);}
+          if(access&&op==='send')access.full.checked=false;
         }
       }catch(e){showError(e);}
       finally{busy=false;controls();update();}
     }
-    const visible=()=>active()&&(!inline||!pane.parentElement.hidden);
     async function update(previous=false){
       if(!visible()||busy)return;
       const seq=++serial;
@@ -246,8 +268,12 @@ function installAgents({call,dialog,body,open,msg}){
         const entries=result.messages.filter(m=>!seen.has(m.seq));
         const elements=entries.map(m=>{
           seen.add(m.seq);
-          const label={user:'Вы',assistant:session.agent,event:'',error:'Не удалось завершить запрос'}[m.role];
-          return el('div',{class:'chat-line '+m.role},label?el('strong',{},label):null,chatMessageBody(m,reveal));
+          const label=m.role==='assistant'?author(m.speaker||session.agent):
+            m.role==='error'?el('strong',{},'Не удалось завершить запрос'):
+            m.speaker?el('strong',{},m.role==='user'?'Для агента «'+m.speaker+'»':m.speaker):null;
+          const line=el('div',{class:'chat-line '+m.role},label,chatMessageBody(m,reveal));
+          if(m.role==='user')line.setAttribute('aria-label','Вы');
+          return line;
         });
         if(previous||oldest==null){
           oldest=result.messages[0]?.seq??oldest;
@@ -262,8 +288,9 @@ function installAgents({call,dialog,body,open,msg}){
             if(element.classList.contains('event')&&element.textContent.startsWith('Запущено субагентов')&&last?.classList.contains('event')&&last.textContent.startsWith('Запущено субагентов'))last.remove();
             output.append(element);
           }
+          activity(result);
           if(result.partial){
-            partial=el('div',{class:'chat-line assistant'},chatMessageBody({role:'assistant',text:result.partial},reveal));
+            partial=el('div',{class:'chat-line assistant'},author(recipient),chatMessageBody({role:'assistant',text:result.partial},reveal));
             output.append(partial);
           }
           // When revisiting a long report, start at its recommendation.
@@ -272,13 +299,14 @@ function installAgents({call,dialog,body,open,msg}){
             output.scrollTop+=last.getBoundingClientRect().top-output.getBoundingClientRect().top;
           }else if(atEnd&&(initial||entries.length||result.partial))output.scrollTop=output.scrollHeight;
         }
-        running=!!result.running;
-        progress.textContent=running?result.progress||'Агент работает…':'';
+        if(previous)activity(result);
+        animateLatest();
         controls();
         if(running||inline)timer=setTimeout(update,running?1100:4000);
       }catch(e){
         if(!active()||seq!==serial)return;
         if(!inline)showError(e);
+        running=false;
         progress.textContent='Не удалось прочитать чат.';
         if(inline)timer=setTimeout(update,4000);
       }
@@ -287,7 +315,7 @@ function installAgents({call,dialog,body,open,msg}){
       login.hidden=state.signedIn;
       access?.apply(state.models?.find(model=>model.id===session.model));
     }).catch(e=>report(pane,e));
-    send.disabled=compact.disabled=true;update();
+    compact.disabled=true;update();
     return update;
   }
   function installTaskChat(panel,recordFor) {

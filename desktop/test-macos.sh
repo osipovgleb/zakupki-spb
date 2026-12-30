@@ -4,6 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bin="$PWD/.local/native/Zakaz SPB.app/Contents/MacOS"
 [[ -x "$bin/zakaz-spb" ]] || { echo "Сначала запустите desktop/build-macos.sh" >&2; exit 1; }
+plutil -extract NSMicrophoneUsageDescription raw "$bin/../Info.plist" >/dev/null
+for model in en-ru-uk.tzf silero_vad.onnx; do
+  test -s "$bin/../Resources/TinyASR/$model"
+done
 testhome=$(mktemp -d "$PWD/.local/native/smoke.XXXXXX")
 db="$testhome/Library/Application Support/Zakaz SPB"
 url=http://127.0.0.1:18787
