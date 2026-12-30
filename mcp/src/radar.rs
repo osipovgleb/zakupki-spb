@@ -203,6 +203,8 @@ pub async fn command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
         }
         "feed_configure" | "research_get" | "research_board" => g.post(STORE, op, v).await,
         "feed_save" | "research_enqueue" => save_from_feed(g, v, op == "research_enqueue").await,
+        // Manual moves between journal phases are independent of Kanzo task status.
+        "research_update" => route(g, g.post(STORE, op, v).await?).await,
         _ => research_command(g, op, v).await,
     }
 }
@@ -210,7 +212,16 @@ pub async fn command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
 pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
     match op {
         "research_get" => g.post(STORE, op, v).await,
-        "research_update" => route(g, g.post(STORE, op, v).await?).await,
+        "research_update" => {
+            let mut item = route(g, g.post(STORE, op, v).await?).await?;
+            if let Err(error) = sync_agent_work(g, &item).await {
+                // The journal revision is already committed. Never retry the write.
+                item["kanzo_warning"] = json!(format!(
+                    "Этап сохранён. Проверьте статус задачи в Kanzo · {error}"
+                ));
+            }
+            Ok(item)
+        }
         "project_link" => {
             let input: common::research::ProjectLink = serde_json::from_value(v)?;
             g.publish_in(
@@ -221,6 +232,43 @@ pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> 
         }
         _ => bail!("Неизвестное действие"),
     }
+}
+
+// An agent may research a batch without a chat attached to each purchase.
+// Only its journal writes advance the primary task. Leave other projects alone.
+async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
+    let Some(task) = item["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|link| link["project"] == "zakupki")
+        .and_then(|link| link["task"].as_i64())
+    else {
+        return Ok(());
+    };
+    let detail = g.kanzo("kanzo_task", json!({"task":task})).await?;
+    let card = &detail["task"];
+    let status = if item["phase"] == "ready" {
+        "done"
+    } else {
+        "doing"
+    };
+    if card["human"] == true || card["status"] == status || card["project"] != "zakupki" {
+        return Ok(());
+    }
+    // A newer reply, manual stage move or completed calculation takes precedence.
+    let latest = g
+        .post(
+            STORE,
+            "research_get",
+            json!({"id":item["id"],"profile":item["profile"]}),
+        )
+        .await?;
+    if item["revision"] == latest["revision"] {
+        g.kanzo("kanzo_update", json!({"task":task,"status":status}))
+            .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

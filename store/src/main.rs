@@ -161,7 +161,7 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         }
         "cleanup_preview" if runtime::DESKTOP => return repo.inventory(),
         "knowledge_get" | "knowledge_save" | "notes_search" | "notes_board" | "note_save"
-        | "note_delete" | "visit_summary" | "visit_read" => return repo.team(op,body),
+        | "note_delete" | "visit_summary" | "visit_read" => return repo.team(op, body),
         "work_board" | "work_move" => return repo.work(op, body),
         "chat" if runtime::DESKTOP || cfg!(test) => {
             let op = decode!(chats::Operation);
@@ -172,7 +172,8 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         | "feed_configure" => {
             return repo.feed(op, body);
         }
-        "research_get" | "research_board" | "research_update" | "research_enqueue" | "research_reply" => {
+        "research_get" | "research_board" | "research_update" | "research_enqueue"
+        | "research_reply" => {
             return repo.research(op, body);
         }
         "workspace_search" => {

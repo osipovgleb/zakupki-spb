@@ -723,3 +723,127 @@ fn work_board_moves_are_versioned_and_chat_state_is_private() {
         assert!(!public.to_string().contains("Private"));
     }
 }
+
+#[test]
+fn notes_and_knowledge_respect_scope_privacy_and_revisions() {
+    let mut db = db();
+    let base = json!({"revision":0,"interests":" Бумага ","rules":"Доставка утром"});
+    let saved = handle(&mut db, "knowledge_save", base.clone()).unwrap();
+    assert_eq!(saved["interests"], "Бумага");
+    assert!(handle(&mut db, "knowledge_save", base).is_err());
+    assert_eq!(handle(&mut db, "knowledge_get", json!({})).unwrap(), saved);
+
+    handle(&mut db, "card_save", card()).unwrap();
+    handle(
+        &mut db,
+        "research_enqueue",
+        json!({"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    let mut note = json!({"revision":0,"text":"Зелёная бумага","state":"later","reminder":"2028-02-29T12:30","private":true});
+    let secret = handle(&mut db, "note_save", note.clone()).unwrap();
+    note["private"] = json!(false);
+    note["reminder"] = json!("2027-02-29T12:30");
+    assert!(handle(&mut db, "note_save", note.clone()).is_err());
+    note["reminder"] = Value::Null;
+    let global = handle(&mut db, "note_save", note.clone()).unwrap();
+    note["profile"] = json!("office");
+    note["id"] = json!("123");
+    let linked = handle(&mut db, "note_save", note.clone()).unwrap();
+
+    let list = |db: &mut sqlite::Sqlite, op: &str, q: Value| {
+        handle(db, op, q).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["note"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list(&mut db, "notes_board", json!({})).len(), 3);
+    assert_eq!(
+        list(
+            &mut db,
+            "notes_search",
+            json!({"query":"БУМАГА зелен","profile":"office","id":"123"})
+        ),
+        [linked["note"].clone(), global["note"].clone()]
+    );
+    for q in [
+        json!({"profile":"other","id":"123"}),
+        json!({"profile":"office","id":"456"}),
+    ] {
+        assert_eq!(list(&mut db, "notes_search", q), [global["note"].clone()]);
+    }
+    assert!(handle(&mut db, "notes_search", json!({"private":true})).is_err());
+    for key in [secret["note"].clone(), json!(999)] {
+        let event = json!({"profile":"office","id":"123","revision":1,"phase":"specs","note":"Состав","next_action":"Цены","used_notes":[key]});
+        assert!(handle(&mut db, "research_update", event).is_err());
+    }
+    note["note"] = linked["note"].clone();
+    note["revision"] = linked["revision"].clone();
+    note["state"] = json!("done");
+    let moved = handle(&mut db, "note_save", note.clone()).unwrap();
+    assert!(handle(&mut db, "note_save", note).is_err());
+    assert!(handle(&mut db, "note_delete", linked).is_err());
+    handle(&mut db, "note_delete", moved).unwrap();
+    assert_eq!(
+        list(&mut db, "notes_search", json!({})),
+        [global["note"].clone()]
+    );
+}
+
+#[test]
+fn research_replies_resume_once_and_acknowledge_only_the_seen_digest() {
+    let mut db = db();
+    handle(&mut db, "card_save", card()).unwrap();
+    handle(
+        &mut db,
+        "link",
+        json!({"profile":"office","id":"123","task":3}),
+    )
+    .unwrap();
+    let key = json!({"profile":"office","id":"123"});
+    handle(&mut db, "research_enqueue", key.clone()).unwrap();
+    let snapshot = handle(&mut db, "visit_summary", json!({})).unwrap();
+    assert_eq!(snapshot["items"][0]["kind"], "found");
+    let note = handle(
+        &mut db,
+        "note_save",
+        json!({"revision":0,"text":"Включить сборку","state":"inbox","private":false}),
+    )
+    .unwrap();
+    let update = json!({"profile":"office","id":"123","revision":1,"phase":"ready","note":"Сверил","risks":"Тара",
+        "used_notes":[note["note"]],"estimate":{"total":1,"priced":1,"bid_kopecks":300,"cost_kopecks":180,"overhead_included":true}});
+    let ready = handle(&mut db, "research_update", update).unwrap();
+    handle(&mut db, "visit_read", json!({"cursor":snapshot["cursor"]})).unwrap();
+    let new = handle(&mut db, "visit_summary", json!({})).unwrap();
+    assert_eq!(new["items"].as_array().unwrap().len(), 2);
+    assert_eq!(new["items"][0]["kind"], "notes");
+    assert_eq!(new["items"][1]["kind"], "ready");
+    let mut reply =
+        json!({"profile":"office","id":"123","task":9,"comment":5,"text":"Пересчитать доставку"});
+    assert!(handle(&mut db, "research_reply", reply.clone()).is_err());
+    reply["task"] = json!(3);
+    let resumed = handle(&mut db, "research_reply", reply.clone()).unwrap();
+    assert_eq!(resumed["phase"], "checking");
+    assert_eq!(resumed["revision"], 3);
+    assert_eq!(resumed["estimate"], ready["estimate"]);
+    assert_eq!(resumed["risks"], ready["risks"]);
+    assert_eq!(resumed["note"], reply["text"]);
+    assert_eq!(
+        handle(&mut db, "research_reply", reply).unwrap()["duplicate"],
+        true
+    );
+    assert_eq!(
+        handle(&mut db, "research_get", key.clone()).unwrap()["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        handle(&mut db, "card_history", key).unwrap()["items"][0]["stage"],
+        "review"
+    );
+    assert_eq!(handle(&mut db, "visit_summary", json!({})).unwrap(), new);
+}

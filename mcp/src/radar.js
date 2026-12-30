@@ -230,6 +230,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
       kanbanSupplier.value=profileId;
       nativeProject('all','local');
       if(state.board)render();
+      team.returned();
       reload(true);
       return;
     }
@@ -281,7 +282,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
       if(mode==='kanban'){
         config=meta;
         team.setChats(chats);
-        const hash=JSON.stringify([meta.target,Math.floor(Date.now()/60000),records.map(r=>[r.profile,r.id,r.revision,r.supplier,r.links]),chats.map(c=>[c.thread,c.phase,c.progress,c.helpers,c.updated_at])]);
+        const hash=JSON.stringify([meta.target,Math.floor(Date.now()/60000),records.map(r=>[r.profile,r.id,r.revision,r.supplier,r.links]),chats.map(c=>[c.thread,c.phase,c.progress,c.helpers,c.research,c.updated_at])]);
         if(force||boardError||hash!==previous){
           const suppliers=new Map(records.map(r=>[r.profile,r.supplier]));
           kanbanSupplier.replaceChildren(new Option('Все поставщики',''));
@@ -690,6 +691,6 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
   new MutationObserver(taskTools).observe(edit,{attributes:true,attributeFilter:['hidden']});
   if(globalThis.ZakazOpenResearch)show('kanban',true);
   else if(globalThis.ZakazOpenFeed ?? initial)show('kanban');
-  else refreshLinks().catch(e=>toast(e.message));
+  else {team.returned();refreshLinks().catch(e=>toast(e.message));}
   return {leave,show};
 }

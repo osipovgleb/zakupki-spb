@@ -120,7 +120,7 @@ impl Repository for Sqlite {
         super::cleanup::inventory(&self.0)
     }
     fn team(&self, op: &str, data: Value) -> Result<Value> {
-        super::team::execute(&self.0,op,data)
+        super::team::execute(&self.0, op, data)
     }
     fn schedules(&mut self, operation: super::schedules::Operation) -> Result<Value> {
         super::schedules::execute(&mut self.0, operation)

@@ -15,7 +15,7 @@ async function main() {
   for (const [route, file] of [['/workspace/ui.js', 'ui.js'], ['/workspace/documents.js', 'documents.js'], ['/workspace/ui.css', 'ui.css'], ['/workspace/i18n/ru.js', 'i18n/ru.js']]) {
     assets.set(route, {type: route.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.resolve(__dirname, '../src', file))});
   }
-  for (const file of ['work.js','registry.js','catalog.js','discovery.js','agents.js','registry.css','catalog.css','agents.css']) {
+  for (const file of ['work.js','portraits.js','team.js','registry.js','catalog.js','discovery.js','agents.js','registry.css','catalog.css','agents.css','team.css']) {
     const suffix=file.split('.')[1];
     const asset=assets.get('/workspace/ui.' + suffix);
     const addition=fs.readFileSync(path.resolve(__dirname, '../src/' + file));
@@ -39,6 +39,9 @@ async function main() {
     };
     if(url.pathname==='/workspace/work_board')return json({links:[],moves:[]});
     if(url.pathname==='/workspace/research_board')return json({items:[]});
+    if(['/workspace/notes_board','/workspace/notes_search'].includes(url.pathname))return json({items:[],next_offset:null});
+    if(url.pathname==='/workspace/knowledge_get')return json({interests:'',rules:'',revision:0});
+    if(url.pathname==='/workspace/visit_summary')return json({cursor:0,items:[]});
     if(url.pathname==='/workspace/registry_progress')return json({});
     if(url.pathname==='/workspace/feed_read'||url.pathname==='/workspace/feed_status')return json({minutes:0,revision:0,target:20,rules:[],data:{rows:[],total:0,pages:0}});
     if (request.method === 'POST' && url.pathname === '/workspace/workspace_search') {

@@ -2,7 +2,8 @@
 function teamKey(r){return r.profile+':'+r.id;}
 function researchCrew(r,chats){
   const ids=new Set(r.links.map(l=>l.task));
-  const matches=chats.filter(c=>ids.has(c.task));
+  const matches=chats.filter(c=>ids.has(c.task)||
+    (c.phase==='working'&&c.research&&teamKey(c.research)===teamKey(r)));
   const running=matches.filter(c=>c.phase==='working');
   return running.length?running:matches.slice(0,1);
 }
@@ -22,6 +23,8 @@ function visitItems(events,records,chats){
     const r=purchases.get(teamKey(e)),chat=threads.get(e.thread);
     if(!r&&!chat)continue;
     if(e.thread&&(!chat||chat.phase!==e.kind))continue;
+    if(r?.comment&&!e.thread)continue;
+    if(chat&&r?.comment&&Date.parse(chat.updated_at)<=Date.parse(r.recorded_at))continue;
     const key=r?teamKey(r):'chat:'+e.thread;
     const item=unique.get(key)||{r,chat,found:false,notes:false};
     item.found||=e.kind==='found';
@@ -38,8 +41,9 @@ function visitItems(events,records,chats){
     return {...item,status};
   });
 }
-function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoard,inspect,launch,refresh,phases,boardTools}){
+function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect,refresh,phases,boardTools}){
   const personal=brief.personal,models=agentPortraits(),main=$('main');
+  const editor=!!globalThis.__TAURI__?.core?.invoke||!document.querySelector('meta[name=zakaz-desktop]');
   const button=(title,onclick,cls='btn')=>el('button',{type:'button',class:cls,onclick},title);
   const primary=(title,action)=>button(title,action,'btn primary');
   const field=(title,input)=>el('label',{class:'team-label'},title,input);
@@ -49,13 +53,12 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
   const warning=e=>toast(message(e));
   const names={notes:'Мои заметки',knowledge:'Знания',agents:'Агенты'};
   const stateNames={inbox:'Записал',later:'Вернуться',done:'Готово'};
-  const personalOps=new Set(['note','revision','text','private','reminder','profile','id','state']);
+  const noteFields=new Set(['note','revision','text','private','reminder','profile','id','state']);
   const host=el('section',{id:'team-page',hidden:true});
   main.append(host);
   const count=el('small',{}),notesButton=button(names.notes,()=>show('notes'),'ghost');
   notesButton.prepend(icon('board'));notesButton.append(count);notesButton.title=names.notes;
-  $('#pinned-boards').prepend(notesButton);
-  $('#pinned-boards').prepend($('#pinned-boards>div'));
+  $('#pinned-boards>div').after(notesButton);
   const knowledgeButton=button(names.knowledge,()=>show('knowledge'),'ghost');
   knowledgeButton.prepend(icon('news'));knowledgeButton.title=names.knowledge;
   $('#entities').prepend(knowledgeButton);
@@ -79,7 +82,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();leave();}
     if(['n','f','h'].includes(e.key)){
       e.preventDefault();e.stopPropagation();
-      if(e.key==='n'&&active==='notes')$('#note-capture').focus();
+      if(e.key==='n'&&active==='notes')$('#note-capture')?.focus();
       if(e.key==='f')$('input[type=search]',host)?.focus();
     }
   },true);
@@ -87,7 +90,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     const list=[];
     let offset=0;
     do{
-      const page=await personal('notes_board',{offset});
+      const page=await personal(editor?'notes_board':'notes_search',{offset});
       list.push(...page.items);offset=page.next_offset;
     }while(offset!=null);
     return list;
@@ -168,7 +171,8 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
       if(!interests.value.trim()){interests.focus();status.textContent='Опишите интересы.';return;}
       if(!profile.value){profile.focus();status.textContent='Выберите поставщика.';return;}
       if(!await store()||!form.isConnected)return;
-      const draft='Прочитай knowledge_get и учти актуальные интересы и ограничения. Профиль '+JSON.stringify(profile.value)+'. Проверь profiles, profile_get, прайс и отзывы. Используй pick с открытыми названиями товаров. Выбери до пяти подходящих активных закупок. Для каждой проверь состав и условия, объясни совпадение. Сохрани новые закупки через research_enqueue. Если лота ещё нет в ленте, сначала используй card_save с revision 0 и detail_url из реестра. Не меняй ранее принятые решения. Для новых лотов выполни доступные проверки цен и условий, распределяй независимые проверки между субагентами, если они разрешены. Сохраняй выводы, источники, риски и расчёт через research_update. Письма и оферты не отправляй.';
+      const first=profiles.length?'':' Если profiles пуст и найдены подходящие лоты, проверь profile_get и создай через profile_save общий список local с revision 0, name «Общий список» и selection {}. Затем перечитай профиль.';
+      const draft='Прочитай knowledge_get и учти актуальные интересы и ограничения. Профиль '+JSON.stringify(profile.value)+'. Проверь profiles, profile_get, прайс и отзывы.'+first+' Используй pick с открытыми названиями товаров. Выбери до пяти подходящих активных закупок. Для каждой проверь состав и условия, объясни совпадение. Сохрани новые закупки через research_enqueue. Если лота ещё нет в ленте, сначала используй card_save с revision 0 и detail_url из реестра. Не меняй ранее принятые решения. Для новых лотов выполни доступные проверки цен и условий, распределяй независимые проверки между субагентами, если они разрешены. Сохраняй выводы, источники, риски и расчёт через research_update. Письма и оферты не отправляй.';
       brief({draft,schedule:recurring?{}:null});
     }
   }
@@ -178,7 +182,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
   const due=n=>n.reminder&&n.state!=='done'&&Date.parse(n.reminder+':00+03:00')<=Date.now();
   const date=n=>ZakazLocale.fullTime(n.reminder+':00+03:00');
   async function saveNote(n){
-    const data=Object.fromEntries(Object.entries(n).filter(([k])=>personalOps.has(k)));
+    const data=Object.fromEntries(Object.entries(n).filter(([k])=>noteFields.has(k)));
     const result=await personal('note_save',data);
     notes=[{...data,...result},...notes.filter(x=>x.note!==result.note)];
     setCount();if(active==='notes')drawNotes();
@@ -189,22 +193,36 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     const input=el('input',{class:'field',id:'note-capture',required:true,maxlength:4000,placeholder:'Быстрая заметка…',value:capture,'aria-label':'Текст заметки'});
     const date=timeInput(when),secret=check(privateNote);
     const save=el('button',{type:'submit',class:'btn primary'},icon('plus'),'Записать');
-    const form=el('form',{class:'team-capture'},input,field('Вернуться · МСК',date),privacy(secret),save);
+    const reminder=field('Вернуться · МСК',date);
+    const toggle=button('Указать время',()=>{
+      if(!reminder.hidden)when=date.value='';
+      setReminder(reminder.hidden);
+      if(!reminder.hidden)date.focus();
+    });
+    function setReminder(visible){
+      reminder.hidden=!visible;date.required=visible;
+      toggle.textContent=visible?'Без времени':'Указать время';
+      toggle.setAttribute('aria-expanded',String(visible));
+    }
+    setReminder(!!when);
+    const form=el('form',{class:'team-capture'},input,reminder,toggle,privacy(secret),save);
     const columns=el('div',{class:'columns',id:'notes-columns'});
     host.replaceChildren(header('Мои заметки',el('label',{class:'catalog-search'},icon('search'),search),
-      button('Новая заметка',()=>editNote())),form,columns);
+      editor?button('Новая заметка',()=>editNote()):null),
+      editor?form:muted('Для редактирования и просмотра личных заметок откройте приложение Zakaz SPB.'),columns);
     search.oninput=()=>{filter=search.value;drawNotes();};
     form.oninput=()=>{capture=input.value;when=date.value;privateNote=secret.checked;};
     form.onsubmit=async e=>{
       e.preventDefault();
       if(save.disabled||!input.value.trim())return;
-      input.disabled=date.disabled=secret.disabled=save.disabled=true;
+      input.disabled=date.disabled=toggle.disabled=secret.disabled=save.disabled=true;
       try{
         filter=search.value='';
         await saveNote({revision:0,text:input.value.trim(),state:date.value?'later':'inbox',reminder:date.value||null,private:secret.checked});
         capture=when=input.value=date.value='';privateNote=secret.checked=false;
+        setReminder(false);
       }catch(e){warning(e);}
-      finally{input.disabled=date.disabled=secret.disabled=save.disabled=false;input.focus();}
+      finally{input.disabled=date.disabled=toggle.disabled=secret.disabled=save.disabled=false;input.focus();}
     };
     drawNotes();
     const tick=()=>{if(active!=='notes')return;if(!dragging&&!dialog.open&&!columns.contains(document.activeElement))drawNotes();timer=setTimeout(tick,30000);};
@@ -232,14 +250,15 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
         try{await saveNote({...n,state:key,reminder:key==='inbox'?null:n.reminder});}catch(err){warning(err);}
       };
       for(const n of list){
-        const card=el('article',{class:'card',draggable:true},
-          button(n.text,()=>editNote(n),'note-title'),
+        const card=el('article',{class:'card',draggable:editor},
+          editor?button(n.text,()=>editNote(n),'note-title'):el('span',{class:'note-title'},n.text),
           n.reminder?el('div',{class:'note-date'+(due(n)?' due':'')},icon('waits'),date(n)):null);
         const r=n.profile&&records.find(r=>teamKey(r)===teamKey(n));
         if(r)card.append(button(r.title,()=>inspect(r),'team-link'));
         card.append(row(muted(n.private?'Только мне':'Видят агенты'),
           !n.private&&!r&&key!=='done'?button('Исследовать',()=>delegate(n),'team-link'):null,
-          button(key==='done'?'Вернуть':'Готово',()=>saveNote({...n,state:key!=='done'?'done':n.reminder?'later':'inbox'}).catch(warning),'team-link')));
+          editor?button(key==='done'?'Вернуть':'Готово',()=>saveNote({...n,state:key!=='done'?'done':n.reminder?'later':'inbox'}).catch(warning),'team-link'):null));
+        if(!editor){cards.append(card);continue;}
         card.ondragstart=e=>{dragging=n;e.dataTransfer.setData('text/plain',String(n.note));e.dataTransfer.effectAllowed='move';};
         card.ondragend=()=>{dragging=null;columns.querySelectorAll('.target').forEach(e=>e.classList.remove('target'));};
         cards.append(card);
@@ -266,11 +285,16 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     stage.onchange=()=>{if(stage.value==='inbox')date.value='';};
     const save=el('button',{type:'submit',class:'do'},'Сохранить');
     const remove=n.note?button('Удалить',async()=>{
-      if(!window.confirm('Удалить эту заметку?'))return;
+      if(!remove.dataset.confirm){
+        remove.dataset.confirm='yes';remove.textContent='Подтвердить удаление';
+        remove.onblur=()=>{delete remove.dataset.confirm;remove.textContent='Удалить';};
+        return;
+      }
+      remove.disabled=true;
       try{
         await personal('note_delete',{note:n.note,revision:n.revision});
         notes=notes.filter(x=>x.note!==n.note);setCount();drawNotes();if(text.isConnected)dialog.close();
-      }catch(e){msg(message(e));}
+      }catch(e){msg(message(e));}finally{remove.disabled=false;}
     }):null;
     const form=el('form',{},field('Текст',text),field('Колонка',stage),field('Вернуться · МСК, необязательно',date),
       field('Исследование',research),privacy(secret),el('div',{class:'entity-actions'},save,remove));
@@ -292,7 +316,8 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     const names=[...new Set(team.map(c=>c.agent))];
     const title=names.join(', ')+(helpers?' · субагентов за запрос '+helpers:'');
     const text=running?(lead.progress||'В работе'):r.comment?'Комментарий получен':
-      lead.phase==='error'?'Открыть ошибку':lead.phase==='question'||r.phase!=='ready'?'Нужен ответ':'Открыть чат';
+      lead.phase==='error'?'Открыть ошибку':lead.phase==='question'?'Нужен ответ':
+      r.phase!=='ready'?'Расчёт не завершён':'Открыть чат';
     const crew=button('',e=>{
       e.stopPropagation();
       if(team.length>1)inspect(r);else brief.conversation(lead,()=>inspect(r));
@@ -342,7 +367,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
           light.classList.toggle('active',busy>0);
           work.replaceChildren();
           for(const c of jobs.length?jobs:own.slice(0,1)){
-            const r=index.byTask.get(c.task);
+            const r=index.byTask.get(c.task)||(c.research&&records.find(r=>teamKey(r)===teamKey(c.research)));
             const label=c.phase==='working'?c.progress||'В работе':c.phase==='question'?'Нужен ответ':c.phase==='error'?'Ошибка':'Последнее поручение';
             const link=button('',()=>r?inspect(r):brief.conversation(c),'team-job');
             link.append(el('span',{},r?.title||c.subject),muted([label,r&&phases[r.phase],c.helpers?'Субагентов за запрос · '+c.helpers:''].filter(Boolean).join(' · ')));
@@ -376,7 +401,15 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
       const link=button('',()=>r?inspect(r):brief.conversation(chat),'team-job');
       link.append(el('span',{},r?.title||chat?.subject),muted(caption));results.append(link);
     }
-    for(const n of reminders)results.append(button('Вернуться к заметке · '+date(n),()=>{show('notes').then(()=>{if(active==='notes')editNote(n);});},'team-job'));
+    for(const n of reminders){
+      const link=button('',async()=>{
+        await show('notes');
+        const current=notes.find(row=>row.note===n.note);
+        if(active==='notes'&&current)editNote(current);
+      },'team-job');
+      link.append(el('span',{},n.private?'Личная заметка':n.text),muted('Вернуться · '+date(n)));
+      results.append(link);
+    }
     const dismiss=button('Прочитано',async()=>{
       try{await personal('visit_read',{cursor:data.cursor});if(visitVersion===token)summary.hidden=true;}
       catch(e){warning(e);}
@@ -388,7 +421,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     summary.open=total>0&&total<=4;
   }
   function returned(){
-    if(document.hidden)return;
+    if(document.hidden||!editor)return;
     visit().then(()=>{if(state.board)renderColumns();}).catch(warning);
   }
   window.addEventListener('focus',returned);
@@ -415,7 +448,9 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     if(saved.duplicate)return;
     const primary=r.links.find(l=>l.project==='zakupki')?.task||task;
     const source=(await upstream('GET','/tasks/'+primary,null,'local')).task;
-    if(source.human){toast('Комментарий в журнале. Задачу выполняет человек.');refresh();return;}
+    if(source.human||(primary!==task&&(await upstream('GET','/tasks/'+task,null,'local')).task.human)){
+      toast('Комментарий в журнале. Задачу выполняет человек.');refresh();return;
+    }
     await upstream('PATCH','/tasks/'+primary,{status:'doing'},'local');
     await loadBoard();refresh();
     if(!brief.reply){toast('Исследование снова в работе. Поручение доступно в журнале.');return;}
@@ -464,7 +499,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
         input.value='';msg('Сохранено в «Мои заметки» · только вам');
       }catch(e){msg(message(e));}finally{keep.disabled=false;}
     });
-    if(task)panel.append(input,el('div',{class:'entity-actions'},send,keep),choices);
+    if(task)panel.append(input,el('div',{class:'entity-actions'},send,editor?keep:null),choices);
     else panel.append(muted('Чтобы ответить, восстановите связь с задачей Kanzo.'));
     if(task)loadNotes().then(list=>{
       const matches=matchingNotes(r,list);
@@ -487,6 +522,5 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,showBoa
     hint.textContent=r?'Комментарий вернёт исследование в работу.':'';
   }
   $('#p-comment-form').before(el('div',{id:'research-comment-hint',hidden:true}));
-  returned();
-  return {show,leave,people,commentHint,discussion,setChats:items=>{chats=items;}};
+  return {show,leave,people,commentHint,discussion,returned,setChats:items=>{chats=items;}};
 }

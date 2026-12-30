@@ -119,11 +119,12 @@ async fn command(
         "detail_refresh" => crate::registry::refresh(&g, v).await,
         "registry_progress" => g.post(STORE, "registry_progress", json!({})).await,
         "notes_board" | "note_save" | "note_delete" | "visit_summary" | "visit_read"
-            if !common::runtime::DESKTOP => g.post(STORE,&op,v).await,
-        "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply"
-        | "work_board" | "work_move" | "agents" | "agent_get" | "agent_save" => {
+            if !common::runtime::DESKTOP =>
+        {
             g.post(STORE, &op, v).await
         }
+        "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply" | "work_board"
+        | "work_move" | "agents" | "agent_get" | "agent_save" => g.post(STORE, &op, v).await,
         "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents" => {
             g.post(STORE, &op, v).await
         }
@@ -204,7 +205,8 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
             String::from_utf8_lossy(&data)
                 .replace(
                     "</head>",
-                    r#"<link rel="stylesheet" href="/workspace/ui.css"><script src="/workspace/i18n/ru.js"></script></head>"#,
+                    &format!(r#"{}<link rel="stylesheet" href="/workspace/ui.css"><script src="/workspace/i18n/ru.js"></script></head>"#,
+                        if common::runtime::DESKTOP {r#"<meta name="zakaz-desktop">"#} else {""}),
                 )
                 .replace(
                     "</body>",
