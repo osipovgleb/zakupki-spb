@@ -18,13 +18,18 @@ pub fn router(g: Gateway) -> Router {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("ui.js"),
+                    concat!(include_str!("catalog.js"), "\n", include_str!("ui.js")),
                 )
             }),
         )
         .route(
             "/workspace/ui.css",
-            get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("ui.css")) }),
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    concat!(include_str!("ui.css"), "\n", include_str!("catalog.css")),
+                )
+            }),
         )
         .route(
             "/workspace/i18n/ru.js",
@@ -50,7 +55,7 @@ pub fn router(g: Gateway) -> Router {
         .with_state(g)
 }
 
-async fn local(req: Request, next: Next) -> Response {
+pub(super) async fn local(req: Request, next: Next) -> Response {
     let host = req
         .headers()
         .get("host")
@@ -77,6 +82,12 @@ async fn command(
 ) -> Response {
     let r = match op.as_str() {
         "settings" => g.settings().await,
+        "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents" => {
+            g.post(STORE, &op, v).await
+        }
+        "purchase_save" => crate::board::save(&g, v).await,
+        "supplier_save" => crate::board::supplier(&g, v).await,
+        "kanzo_publish" => g.publish(v).await,
         "task_context" | "role_save" | "view_save" => g.post(STORE, &op, v).await,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };

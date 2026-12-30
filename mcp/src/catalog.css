@@ -1,0 +1,66 @@
+/* Use the native Kanzo rail, typography, icons, selection and theme tokens. */
+#entities{padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--border)}
+#entities .ghost[aria-current=page]{background:var(--active)}
+.in-catalog #nav a.active:not(:hover){background:transparent}
+#purchase-bar #new-purchase{margin-left:auto}
+#purchase-bar[hidden],main.show-catalog>:not(#catalog){display:none!important}
+#catalog{display:flex;flex:1;min-height:0;flex-direction:column}
+#catalog header{padding-bottom:14px}
+/* Match Kanzo's #new-task button. Keep the icon independent of the font baseline. */
+#catalog header .btn.primary,#purchase-bar #new-purchase,#purchase-bar #add-view{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px
+}
+#catalog header .btn.primary{padding-left:12px}
+#catalog header .btn.primary .icon svg,#purchase-bar .icon svg{width:16px;height:16px}
+#purchase-bar .icon{border:0;height:auto;margin:0}
+#catalog h1{margin:0}
+.catalog-tools{display:flex;gap:10px;align-items:center;margin:0 22px 12px}
+.catalog-search{display:flex;align-items:center;flex:1;min-width:0;gap:9px;background:var(--field);border-radius:10px;color:var(--muted);padding:0 12px}
+.catalog-search:focus-within{box-shadow:0 0 0 1px var(--muted)}
+.catalog-tools .catalog-search input{border:0;background:none;outline:0;padding:9px 0;min-width:0;width:100%;font:inherit;color:var(--text)}
+.catalog-tools select{max-width:38%;padding:8px 12px;background:var(--field);border:0;border-radius:10px}
+#catalog .results{padding:0 18px 16px;flex:1}
+#catalog .note{color:var(--muted);font-size:14px;padding:20px 6px}
+#catalog .result{align-items:center;padding:13px 12px;border-bottom:1px solid var(--border);border-radius:0}
+#catalog .result:hover,#catalog .result:focus-visible,.entity-pane .result:hover{background:var(--hover);border-radius:9px}
+.local-result>.icon{color:var(--muted);margin-top:2px}
+.local-result .title{font-weight:500}
+.entity-detail{display:block;margin-top:3px;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.local-result .meta{color:var(--muted);align-self:center}
+#search-dialog .search-window{width:min(692px,100%)}
+.entity-tabs{display:flex;gap:2px;overflow-x:auto;padding:8px 10px;border-bottom:1px solid var(--border);flex-shrink:0}
+.entity-tabs .ghost{width:auto;color:var(--muted);padding:6px 11px;font-size:13px}
+.entity-tabs .ghost[aria-pressed=true]{background:var(--active);color:var(--text)}
+.entity-more{font-size:13px;color:var(--link);padding-left:40px}
+#purchase-dialog .entity-pane{padding-top:10px}
+#purchase-dialog .entity-pane a{color:var(--link);text-decoration:none;font-size:13px;overflow-wrap:anywhere}
+#purchase-dialog .entity-pane a:hover{text-decoration:underline}
+#purchase-dialog .entity-pane form{margin:0}
+.entity-actions,.entity-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.entity-line>label{flex:1;min-width:120px}
+.entity-actions{margin-top:16px}
+.entity-pane .document-list{list-style:none;margin:16px 0;padding:0;max-height:27vh;overflow:auto}
+.entity-pane li,.history-entry{padding:10px 2px;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.entity-pane small{font-size:12px;color:var(--muted);display:block;margin-top:4px}
+.entity-pane .chosen-file{background:var(--active);padding:9px;border-radius:8px}
+#purchase-dialog .results{max-height:38vh;margin-top:8px}
+#purchase-dialog .entity-pane .result{text-align:left;white-space:normal;background:transparent;padding:10px;margin:0}
+#purchase-dialog .entity-pane .result:hover{background:var(--hover)}
+#purchase-dialog .entity-pane .result .title{font-size:14px}
+#purchase-dialog .entity-pane .result .meta{display:none}
+#purchase-dialog .entity-pane details{border-top:1px solid var(--border);padding-top:12px}
+#purchase-dialog .entity-pane summary{font-weight:500;color:var(--text)}
+#purchase-dialog .entity-pane strong{overflow-wrap:anywhere}
+#purchase-dialog .entity-pane input[type=file]{width:100%}
+#purchase-dialog .entity-pane label{min-width:0}
+#task-tools #edit-purchase{background:var(--field);color:var(--text)}
+#task-documents-all{font-size:13px}
+#columns .empty button{margin-top:14px}
+@media(max-width:700px){
+  #entities{display:flex;overflow:auto;margin:0;padding:0;border:0}
+  #entities button{width:auto}
+  .catalog-tools{margin:0 12px 8px}
+  #catalog .results{padding:0 8px 12px}
+  .local-result .meta{display:none}
+  aside>#agent-pref,aside>#codex-help{display:inline-flex;width:auto}
+}

@@ -15,6 +15,11 @@ async function main() {
   for (const [route, file] of [['/workspace/ui.js', 'ui.js'], ['/workspace/documents.js', 'documents.js'], ['/workspace/ui.css', 'ui.css'], ['/workspace/i18n/ru.js', 'i18n/ru.js']]) {
     assets.set(route, {type: route.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.resolve(__dirname, '../src', file))});
   }
+  for (const suffix of ['js','css']) {
+    const asset=assets.get('/workspace/ui.' + suffix);
+    const addition=fs.readFileSync(path.resolve(__dirname, '../src/catalog.' + suffix));
+    asset.body=Buffer.concat(suffix==='js'?[addition, Buffer.from('\n'), asset.body]:[asset.body, Buffer.from('\n'), addition]);
+  }
   assets.get('/app.js').body = Buffer.from(assets.get('/app.js').body.toString().split('// Zakaz locale adapter.')[0] + '\n' + fs.readFileSync(path.resolve(__dirname, '../src/i18n/kanzo.js'), 'utf8'));
   const statuses = ['backlog', 'todo', 'doing', 'review', 'done'];
   const tasks = statuses.map((status, i) => ({id: i + 1, project: 'preview', title: i === 1 ? 'New task' : `Проверка перевода: ${status}`, description: 'Settings\n\nUser-authored text stays unchanged.', tags: ['todo'], status, position: i, human: false, priority: 1, url: '', comments: 1, created_at: '2026-12-31T22:30:00Z', updated_at: '2026-12-31T22:30:00Z', ...(i === 1 ? {waiting_on: [1]} : {})}));
@@ -26,6 +31,11 @@ async function main() {
       response.writeHead(status, {'content-type': 'application/json', 'cache-control': 'no-store'});
       response.end(JSON.stringify(value));
     };
+    if (request.method === 'POST' && url.pathname === '/workspace/workspace_search') {
+      const page={items:[],next_offset:null};
+      return json({purchases:page,contracts:page,suppliers:page,prices:page});
+    }
+    if (request.method === 'POST' && url.pathname === '/workspace/profiles')return json({items:[],next_offset:null});
     if (request.method === 'POST' && url.pathname === '/workspace/settings') return json({roles: [], views: [], configured: false});
     if (request.method === 'POST' && url.pathname === '/workspace/task_context') return json({card: null, runs: []});
     if (request.method !== 'GET') return json({error: 'Forbidden'}, 403);

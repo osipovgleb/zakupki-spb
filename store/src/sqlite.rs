@@ -69,6 +69,9 @@ impl Sqlite {
 }
 
 impl Repository for Sqlite {
+    fn search(&self, request: WorkspaceSearch) -> Result<Value> {
+        super::lookup::search(&self.0, &request)
+    }
     fn settings(&self, kind: &str) -> Result<Value> {
         let items = read_many(
             &self.0,

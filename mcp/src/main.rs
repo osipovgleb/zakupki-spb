@@ -165,6 +165,17 @@ impl Gateway {
         self.forward("kanzo_update", p).await
     }
     #[tool(
+        description = "Локальный поиск по всем профилям, закупкам, решениям, результатам договоров, названиям вложений и прайсам. Для продолжения укажите kind и next_offset группы как offset. Задачи и метки ищите через kanzo_board.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn workspace_search(&self, Parameters(p): Parameters<WorkspaceSearch>) -> CallToolResult {
+        self.forward("workspace_search", p).await
+    }
+    #[tool(
         description = "Роли для Codex, базовые промпты и версии. Модель выбирается в Codex.",
         annotations(
             read_only_hint = true,
@@ -543,7 +554,7 @@ async fn main() -> Result<()> {
         client,
         via_mcp: false,
     };
-    let web = board::router(gateway.clone())
+    let web = board::router()
         .merge(documents::router(gateway.clone()))
         .merge(workspace::router(gateway.clone()));
     let mcp = StreamableHttpService::new(

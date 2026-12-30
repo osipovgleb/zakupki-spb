@@ -49,6 +49,8 @@ fn launch() -> Result<()> {
                 .text("board", "Открыть Kanzo")
                 .text("purchases", "Закупки")
                 .text("contracts", "Договоры")
+                .text("suppliers", "Поставщики")
+                .text("prices", "Прайсы")
                 .text("refresh", "Обновить")
                 .separator()
                 .minimize_with_text("Свернуть")
@@ -65,11 +67,11 @@ fn launch() -> Result<()> {
             };
             let id = event.id().as_ref();
             match id {
-                "board" | "purchases" | "contracts" => {
-                    let page = match id {
-                        "purchases" => "purchases",
-                        "contracts" => "contracts",
-                        _ => "",
+                "board" | "purchases" | "contracts" | "suppliers" | "prices" => {
+                    let page = if id == "board" {
+                        String::new()
+                    } else {
+                        format!("?section={id}")
                     };
                     let _ = window.navigate(format!("{}{page}", services::URL).parse().unwrap());
                     let _ = window.show();

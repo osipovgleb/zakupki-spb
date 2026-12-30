@@ -22,30 +22,35 @@
   };
   const bar = node('section','');
   bar.id = 'purchase-bar';
-  bar.innerHTML = '<a href="/purchases">Закупки</a><a href="/contracts">Договоры</a><button id="agent-pref">Роли</button><button id="codex-help">Codex</button><span></span><button id="all-purchases">Все</button><div id="purchase-views"></div><button id="add-view">+ Вид</button>';
+  bar.innerHTML = '<button id="all-purchases">Все</button><div id="purchase-views"></div><button id="add-view">Вид</button><button id="new-purchase">Закупка</button>';
+  for(const [id,label,art] of [['agent-pref','Роли','human'],['codex-help','Codex','send']]){
+    byId('settings').before(el('button',{class:'ghost',id,title:label},icon(art),label));
+  }
   document.querySelector('main header').after(bar);
+  for(const id of ['add-view','new-purchase'])byId(id).prepend(icon('plus'));
   function welcome() {
     const empty = byId('columns').querySelector(':scope > .empty');
+    bar.hidden=!state.board?.projects.length;
     if (!empty || !state.board || state.board.projects.length) return;
-    const start = node('a','Добавить закупку');
-    start.href = '/purchases';
+    const start = node('button','Добавить закупку');
+    start.onclick = () => catalog.edit();
     start.className = 'btn primary';
     const logo = node('img','');
     logo.src = '/logo.png';
     logo.alt = '';
     logo.width = 48;
     empty.replaceChildren(logo, node('h1','Закупки Петербурга'),
-      node('p','Добавьте закупку по ссылке или попросите Codex найти подходящие. В карточке можно хранить договоры и другие документы.'), start);
+      node('p','Добавьте первую закупку или найдите задачу, договор и поставщика через ⌘K.'), start);
   }
   new MutationObserver(welcome).observe(byId('columns'),{childList:true});
   welcome();
   const actions = node('div','');
   actions.id = 'task-tools';
-  actions.innerHTML = '<button id="invoke-agent">Поручить Codex</button><a id="edit-purchase" hidden>Решение и результат</a>';
+  actions.innerHTML = '<button id="invoke-agent">Поручить Codex</button><button id="edit-purchase" hidden>Решение и результат</button>';
   byId('p-title').after(actions);
   const documents = node('section','');
   documents.id = 'task-documents'; documents.className = 'section';
-  documents.innerHTML = '<h3>Договоры и документы <span id="task-documents-count"></span></h3><p id="task-documents-note"></p><ul id="task-documents-list" class="document-list"></ul><a id="task-documents-all" hidden>Открыть в хранилище →</a><form id="task-document-upload" method="post" action="/contracts/upload" data-doc-upload hidden><label>Тип документа<select name="kind"></select></label><label>Файл<input type="file" name="file" required></label><p>До 20 МБ. Документ будет прикреплён к этой закупке.</p><button type="submit">Прикрепить документ</button><p data-upload-status role="status"></p></form>';
+  documents.innerHTML = '<h3>Договоры и документы <span id="task-documents-count"></span></h3><p id="task-documents-note"></p><ul id="task-documents-list" class="document-list"></ul><button class="btn" id="task-documents-all" hidden>Все документы</button><form id="task-document-upload" method="post" action="/contracts/upload" data-doc-upload hidden><label>Тип документа<select name="kind"></select></label><label>Файл<input type="file" name="file" required></label><p>До 20 МБ. Документ будет прикреплён к этой закупке.</p><button type="submit">Прикрепить документ</button><p data-upload-status role="status"></p></form>';
   byId('p-comments').closest('.section').before(documents);
   const documentForm = byId('task-document-upload');
   for (const [value,label] of Object.entries(globalThis.ZakazDocuments.kinds)) documentForm.elements.namedItem('kind').add(new Option(label,value));
@@ -124,7 +129,9 @@
   const link=byId('edit-purchase');
   const panel=byId('panel');
   let documentRequest = 0;
-  globalThis.ZakazDocuments.bind(documentForm, () => updateLink());
+  const catalog=installCatalog({call,dialog,body,open,msg,updateLink});
+  byId('new-purchase').onclick=()=>catalog.edit();
+  globalThis.ZakazDocuments.bind(documentForm, async () => {await updateLink();await catalog.list();});
   async function updateLink(){
     const request = ++documentRequest;
     const id=state.task;
@@ -139,7 +146,7 @@
     if (id !== state.task || request !== documentRequest) return;
     const {card}=context;
     if(card){
-      link.href='/edit?'+new URLSearchParams({profile:card.profile,id:card.id});
+      link.onclick=()=>catalog.edit({...card,task:id});
       link.hidden=false;
       const key = String(card.profile)+'/'+String(card.id);
       if (documentForm.dataset.card !== key) {
@@ -155,7 +162,7 @@
       byId('task-documents-count').textContent = items.length ? `(${items.length}${context.documents_next_offset == null ? '' : '+'})` : '';
       byId('task-documents-note').textContent = items.length ? '' : 'Пока нет документов. Здесь можно сохранить договор, приложения, акты и счета.';
       const all = byId('task-documents-all');
-      all.href = '/contracts?' + new URLSearchParams({profile:card.profile,id:card.id}); all.hidden = false;
+      all.onclick=()=>catalog.files({...card,task:id}); all.hidden = false;
     } else {
       byId('task-documents-note').textContent = 'Добавьте закупку в разделе «Закупки», чтобы хранить её договоры и другие документы в карточке.';
     }

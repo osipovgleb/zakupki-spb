@@ -372,3 +372,94 @@ fn document_migration_and_bytes_survive_reopening() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn workspace_search_is_cross_profile_and_never_reads_old_decisions_or_file_bytes() {
+    let mut db = db();
+    let mut first = handle(&mut db, "card_save", card()).unwrap();
+    first["decision"] = json!("Проверить сроки");
+    first["stage"] = json!("completed");
+    first["result"] = json!({"summary":"Отгрузили всё"});
+    handle(&mut db, "card_save", first).unwrap();
+    let mut second = card();
+    second["profile"] = json!("other");
+    second["title"] = json!("Чай");
+    handle(&mut db, "card_save", second).unwrap();
+    handle(
+        &mut db,
+        "link",
+        json!({"profile":"office","id":"123","task":22}),
+    )
+    .unwrap();
+    documents::save(
+        &mut db,
+        DocumentUpload {
+            profile: "office".into(),
+            id: "123".into(),
+            filename: "Счёт-2027.pdf".into(),
+            kind: DocumentKind::Invoice,
+        },
+        b"confidential".to_vec(),
+    )
+    .unwrap();
+    let results = handle(&mut db, "workspace_search", json!({"query":"КОМПАНИЯ"})).unwrap();
+    assert_eq!(results["suppliers"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(results["purchases"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(results["contracts"]["items"][0]["task"], 22);
+    assert!(!results.to_string().contains("confidential"));
+    for query in [
+        "Бумага счет",
+        "2027.pdf",
+        "отгрузили ВСЕ",
+        "Выполнено office",
+    ] {
+        let result = handle(
+            &mut db,
+            "workspace_search",
+            json!({"query":query,"kind":"contracts"}),
+        )
+        .unwrap();
+        assert_eq!(result["contracts"]["items"][0]["filename"], "Счёт-2027.pdf");
+    }
+    let result = handle(
+        &mut db,
+        "workspace_search",
+        json!({"query":"доставку","profile":"office"}),
+    )
+    .unwrap();
+    assert_eq!(result["purchases"]["items"], json!([]));
+    let result = handle(
+        &mut db,
+        "workspace_search",
+        json!({"query":"счёт","profile":"other"}),
+    )
+    .unwrap();
+    assert_eq!(result["contracts"]["items"], json!([]));
+}
+#[test]
+fn workspace_search_paginates_after_matching() {
+    let mut db = db();
+    let items:Vec<Value>=(0..37).map(|i|json!({"sku":format!("A{i:02}"),"name":"Тонер","unit":"шт","unit_kopecks":15000,"as_of":"2026-10-10"})).collect();
+    handle(
+        &mut db,
+        "price_upsert",
+        json!({"profile":"office","items":items}),
+    )
+    .unwrap();
+    let page = handle(
+        &mut db,
+        "workspace_search",
+        json!({"kind":"prices","query":"ТОНЕР"}),
+    )
+    .unwrap();
+    assert_eq!(page["prices"]["next_offset"], 30);
+    let last = handle(
+        &mut db,
+        "workspace_search",
+        json!({"kind":"prices","query":"ТОНЕР","offset":30}),
+    )
+    .unwrap();
+    assert_eq!(last["prices"]["items"].as_array().unwrap().len(), 7);
+    assert_eq!(last["prices"]["items"][0]["sku"], "A30");
+    assert!(last["prices"]["next_offset"].is_null());
+}

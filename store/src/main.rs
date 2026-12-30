@@ -1,5 +1,6 @@
 //! The store process is the only owner of the data volume.
 mod documents;
+mod lookup;
 mod sqlite;
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -50,6 +51,7 @@ struct Snapshot {
 /// Implement this boundary with a different adapter for a server deployment.
 /// Mutations with a revision must check it atomically, including concurrent creates.
 trait Repository: Send {
+    fn search(&self, request: WorkspaceSearch) -> Result<Value>;
     fn settings(&self, kind: &str) -> Result<Value>;
     fn save_setting(&mut self, kind: &str, body: Value) -> Result<Value>;
     fn link(&mut self, key: CardKey, task: Option<i64>, previous: Option<i64>) -> Result<Value>;
@@ -128,6 +130,14 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         };
     }
     match op {
+        "workspace_search" => {
+            let q = decode!(WorkspaceSearch);
+            ensure!(
+                q.query.chars().count() <= 200 && q.profile.as_deref().is_none_or(valid_key),
+                bad("Проверьте запрос и поставщика")
+            );
+            return repo.search(q);
+        }
         "roles" => return repo.settings("role"),
         "views" => return repo.settings("view"),
         "role_save" => {

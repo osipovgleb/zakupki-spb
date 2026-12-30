@@ -340,3 +340,26 @@ pub struct TaskEdit {
 #[derive(Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
+
+/// Search local records across supplier profiles. Never sent to the registry.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceSearch {
+    pub query: String,
+    pub kind: SearchKind,
+    /// Restrict to one supplier profile. Omit to include all suppliers.
+    pub profile: Option<String>,
+    /// Page offset per group. Use a specific kind for the next page.
+    pub offset: u32,
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    #[default]
+    All,
+    Purchases,
+    Contracts,
+    Suppliers,
+    Prices,
+}
