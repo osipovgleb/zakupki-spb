@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-bridge"
+description = "Enables the agent_bridge command without any pre-configured scope."
+commands.allow = ["agent_bridge"]
+
+[[permission]]
+identifier = "deny-agent-bridge"
+description = "Denies the agent_bridge command without any pre-configured scope."
+commands.deny = ["agent_bridge"]

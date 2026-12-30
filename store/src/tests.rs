@@ -465,6 +465,82 @@ fn workspace_search_paginates_after_matching() {
 }
 
 #[test]
+fn agents_upgrade_roles_without_leaking_or_losing_notes() {
+    let mut db = db();
+    let role = json!({"name":"Эксперт","revision":0,"prompt":"Проверь"});
+    handle(&mut db, "role_save", role).unwrap();
+    let mut agent = handle(&mut db, "agent_get", json!({"name":"Эксперт"})).unwrap();
+    assert_eq!(agent["skills"], json!([]));
+    agent["skills"] = json!([{"name":"Сроки","instructions":"Сверь даты"}]);
+    agent["knowledge"] = json!("Закрытая заметка");
+    let saved = handle(&mut db, "agent_save", agent.clone()).unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert!(handle(&mut db, "agent_save", agent).is_err());
+    assert!(handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":1})).is_err());
+    for op in ["roles", "agents"] {
+        assert!(
+            !handle(&mut db, op, json!({}))
+                .unwrap()
+                .to_string()
+                .contains("Закрытая")
+        );
+    }
+    let mut role = handle(&mut db, "roles", json!({})).unwrap()["items"][0].take();
+    role["prompt"] = json!("Посчитай");
+    handle(&mut db, "role_save", role).unwrap();
+    let mut updated = handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":3})).unwrap();
+    assert_eq!(updated["knowledge"], saved["knowledge"]);
+    assert_eq!(updated["skills"], saved["skills"]);
+    assert_eq!(updated["prompt"], "Посчитай");
+    updated["skills"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":" сроки ","instructions":"Тест"}));
+    assert!(handle(&mut db, "agent_save", updated).is_err());
+}
+
+#[test]
+fn chat_history_survives_restart_compaction_and_pagination() {
+    let path = std::env::temp_dir().join(format!("zakaz-chat-{}.sqlite", std::process::id()));
+    let mut db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
+    let chat = json!({"action":"start","thread":"thread-1","agent":"Проверка","revision":2,"task":9,"model":"default","message":"Проверь договор"});
+    handle(&mut db, "chat", chat.clone()).unwrap();
+    assert!(handle(&mut db, "chat", chat).is_err());
+    for n in 0..50 {
+        handle(&mut db,"chat",json!({"action":"append","thread":"thread-1","role":"assistant","message":format!("Ответ {n}")})).unwrap();
+    }
+    handle(
+        &mut db,
+        "chat",
+        json!({"action":"append","thread":"thread-1","role":"event","message":"Контекст сжат"}),
+    )
+    .unwrap();
+    drop(db);
+    let mut db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        handle(&mut db, "chat", json!({"action":"list","task":8})).unwrap()["items"],
+        json!([])
+    );
+    let list = handle(&mut db, "chat", json!({"action":"list","task":9})).unwrap();
+    assert_eq!(list["items"][0]["thread"], "thread-1");
+    let page = handle(&mut db, "chat", json!({"action":"get","thread":"thread-1"})).unwrap();
+    assert_eq!(page["more"], true);
+    assert_eq!(page["messages"][49]["role"], "event");
+    let first = handle(
+        &mut db,
+        "chat",
+        json!({"action":"get","thread":"thread-1","before":page["messages"][0]["seq"]}),
+    )
+    .unwrap();
+    assert_eq!(first["messages"][0]["text"], "Проверь договор");
+    assert_eq!(first["messages"][1]["text"], "Ответ 0");
+    assert_eq!(first["more"], false);
+    assert!(handle(&mut db, "chat", json!({"action":"get","thread":"not-ours"})).is_err());
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn feed_keeps_last_snapshot_and_config_during_outage() {
     let mut db = db();
     let mut config =

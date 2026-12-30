@@ -270,14 +270,14 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
   function amount(n){
     return n==null?'':Math.floor(n/100)+','+String(n%100).padStart(2,'0');
   }
-  async function edit(record=null,preferred=''){
+  async function edit(record=null,preferred='',draft={}){
     const pane=view(record?'Закупка':'Новая закупка');
     try{
       const [history,suppliers]=await Promise.all([
         record?call('card_history',keyOf(record)):null,profiles()
       ]);
       if(!current(pane))return;
-      const card=history?.items[0]||{revision:0,stage:'inbox'};
+      const card=history?.items[0]||{revision:0,stage:'inbox',title:draft.title,url:draft.detail_url};
       if(record&&!card.id)throw new Error('Закупка не найдена');
       const result=card.result||{};
       const company=el('select',{name:'profile',required:true});

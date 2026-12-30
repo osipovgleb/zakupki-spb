@@ -35,7 +35,7 @@ impl Sqlite {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=4).contains(&version),
+            (0..=5).contains(&version),
             "Unsupported database version {version}"
         );
         if version == 0 {
@@ -58,6 +58,11 @@ impl Sqlite {
             tx.execute_batch(include_str!("../migrations/004.sql"))?;
             tx.commit()?;
         }
+        if version < 5 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/005.sql"))?;
+            tx.commit()?;
+        }
         Ok(Self(db))
     }
     fn exists(&self, profile: &str) -> Result<()> {
@@ -74,6 +79,77 @@ impl Sqlite {
 }
 
 impl Repository for Sqlite {
+    fn chats(&mut self, operation: super::chats::Operation) -> Result<Value> {
+        use super::chats::Operation;
+        const COLUMNS: &str = "json_object('thread',thread,'agent',agent,'revision',revision,'task',task,'model',model,'subject',subject,'updated_at',updated_at)";
+        match operation {
+            Operation::List { task, offset } => {
+                let items = read_many(
+                    &self.0,
+                    &format!(
+                        "SELECT {COLUMNS} FROM chats WHERE ?1 IS NULL OR task=?1 ORDER BY updated_at DESC,rowid DESC LIMIT 101 OFFSET ?2"
+                    ),
+                    params![task, offset],
+                )?;
+                Ok(page(items, offset))
+            }
+            Operation::Get { thread, before } => {
+                let mut chat = read_many(
+                    &self.0,
+                    &format!("SELECT {COLUMNS} FROM chats WHERE thread=?1"),
+                    [&thread],
+                )?
+                .pop()
+                .ok_or_else(|| super::bad("Чат не найден"))?;
+                let mut rows=read_many(&self.0,"SELECT json_object('seq',seq,'role',role,'text',message,'created_at',created_at)
+                    FROM chat_messages WHERE thread=?1 AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT 51",params![thread,before])?;
+                chat["more"] = json!(rows.len() > 50);
+                rows.truncate(50);
+                rows.reverse();
+                chat["messages"] = json!(rows);
+                Ok(chat)
+            }
+            Operation::Start {
+                thread,
+                agent,
+                revision,
+                task,
+                model,
+                message,
+            } => {
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let subject: String = message.chars().take(120).collect();
+                let inserted=tx.execute("INSERT INTO chats(thread,agent,revision,task,model,subject) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",params![thread,agent,revision,task,model,subject])?;
+                ensure!(inserted == 1, Fault::Conflict);
+                tx.execute(
+                    "INSERT INTO chat_messages(thread,role,message) VALUES(?1,'user',?2)",
+                    params![thread, message],
+                )?;
+                tx.commit()?;
+                Ok(json!({"thread":thread}))
+            }
+            Operation::Append {
+                thread,
+                role,
+                message,
+            } => {
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let count=tx.execute("UPDATE chats SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",[&thread])?;
+                ensure!(count == 1, super::bad("Чат не найден"));
+                tx.execute(
+                    "INSERT INTO chat_messages(thread,role,message) VALUES(?1,?2,?3)",
+                    params![thread, role, message],
+                )?;
+                tx.commit()?;
+                Ok(json!({"thread":thread}))
+            }
+        }
+    }
+
     fn feed(&mut self, op: &str, data: Value) -> Result<Value> {
         radar::feed(&self.0, op, data)
     }
@@ -90,6 +166,17 @@ impl Repository for Sqlite {
             [kind],
         )?;
         Ok(json!({"items":items}))
+    }
+    fn setting(&self, kind: &str, name: &str) -> Result<Option<Value>> {
+        let raw: Option<String> = self
+            .0
+            .query_row(
+                "SELECT body FROM workspace_settings WHERE kind=?1 AND name=?2",
+                params![kind, name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
     }
     fn save_setting(&mut self, kind: &str, mut body: Value) -> Result<Value> {
         let old = body["revision"].as_u64().ok_or(Fault::Conflict)?;

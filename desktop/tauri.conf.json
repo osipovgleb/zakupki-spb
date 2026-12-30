@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "identifier": "ru.zakaz-spb.desktop",
   "build": { "frontendDist": "assets" },
-  "app": { "windows": [] },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": [{
+        "identifier": "board-agents",
+        "windows": ["main"],
+        "local": false,
+        "remote": { "urls": ["http://127.0.0.1:18787/"] },
+        "permissions": ["allow-agent-bridge"]
+      }]
+    }
+  },
   "bundle": { "active": false }
 }

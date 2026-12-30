@@ -23,6 +23,10 @@ pub fn router(g: Gateway) -> Router {
                         "\n",
                         include_str!("catalog.js"),
                         "\n",
+                        include_str!("agents.js"),
+                        "\n",
+                        include_str!("discovery.js"),
+                        "\n",
                         include_str!("ui.js")
                     ),
                 )
@@ -38,7 +42,9 @@ pub fn router(g: Gateway) -> Router {
                         "\n",
                         include_str!("ui.css"),
                         "\n",
-                        include_str!("catalog.css")
+                        include_str!("catalog.css"),
+                        "\n",
+                        include_str!("agents.css")
                     ),
                 )
             }),
@@ -97,6 +103,8 @@ async fn command(
         | "research_enqueue" | "research_get" | "research_board" | "research_update"
         | "project_link" => crate::radar::command(&g, &op, v).await,
         "settings" => g.settings().await,
+        "pick" => g.dispatch("pick", v).await,
+        "agents" | "agent_get" | "agent_save" => g.post(STORE, &op, v).await,
         "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents" => {
             g.post(STORE, &op, v).await
         }

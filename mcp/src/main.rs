@@ -230,6 +230,39 @@ impl Gateway {
         self.forward("roles", p).await
     }
     #[tool(
+        description = "Имена, версии и число навыков агентов. Инструкции и знания выбранного агента через agent_get.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn agents(&self, Parameters(p): Parameters<Empty>) -> CallToolResult {
+        self.forward("agents", p).await
+    }
+    #[tool(
+        description = "Инструкции, навыки и справочные знания выбранного агента. Передайте name и при необходимости revision.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn agent_get(&self, Parameters(p): Parameters<AgentKey>) -> CallToolResult {
+        self.forward("agent_get", p).await
+    }
+    #[tool(
+        description = "Сохранить агента целиком по явной просьбе. Для создания revision=0, для изменения сначала agent_get. Не добавляйте секреты.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn agent_save(&self, Parameters(p): Parameters<Agent>) -> CallToolResult {
+        self.forward("agent_save", p).await
+    }
+    #[tool(
         description = "Сохранить роль для Codex по названию и промпту. revision=0 для создания, текущая версия для правки.",
         annotations(
             read_only_hint = false,

@@ -14,6 +14,7 @@ tauri = { version = "2", default-features = false, features = ["wry", "custom-pr
 anyhow = "1"
 rfd = { version = "0.17", default-features = false }
 serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
 
 [profile.release]
 opt-level = "s"

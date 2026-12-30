@@ -309,6 +309,35 @@ pub struct Role {
     pub prompt: String,
     pub revision: u32,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    pub name: String,
+    pub instructions: String,
+}
+
+/// An existing role is also a valid agent. Both use the same revision counter.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    pub name: String,
+    pub prompt: String,
+    pub skills: Vec<Skill>,
+    /// Reference material, never instructions or credentials.
+    pub knowledge: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    pub revision: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentKey {
+    pub name: String,
+    /// Pin a revision when launching a previously reviewed assignment.
+    pub revision: Option<u32>,
+}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SavedView {

@@ -12,14 +12,14 @@ use std::{
 
 const NAME: &str = "zakaz-spb";
 
-struct Codex {
+pub(crate) struct Codex {
     program: PathBuf,
     adapter: PathBuf,
     home: Option<PathBuf>,
 }
 
 impl Codex {
-    fn find() -> Result<Self> {
+    pub(crate) fn find() -> Result<Self> {
         let home = env::home_dir().context("Нет домашней папки")?;
         let program=[
             "/Applications/Codex.app/Contents/Resources/codex".into(),
@@ -35,17 +35,22 @@ impl Codex {
         })
     }
 
-    fn cli(&self, args: &[&str]) -> Result<Vec<u8>> {
+    pub(crate) fn command(&self) -> Command {
         let mut c = Command::new(&self.program);
         if let Some(dir) = &self.home {
             c.env("CODEX_HOME", dir);
         }
         // The npm installation uses /usr/bin/env node. Finder has a short PATH.
-        let output = c
-            .env(
-                "PATH",
-                "/opt/homebrew/bin:/opt/homebrew/opt/node@24/bin:/usr/local/bin:/usr/bin:/bin",
-            )
+        c.env(
+            "PATH",
+            "/opt/homebrew/bin:/opt/homebrew/opt/node@24/bin:/usr/local/bin:/usr/bin:/bin",
+        );
+        c
+    }
+
+    fn cli(&self, args: &[&str]) -> Result<Vec<u8>> {
+        let output = self
+            .command()
             .arg("mcp")
             .args(args)
             .stdin(Stdio::null())
@@ -211,7 +216,7 @@ pub fn notice(window: &tauri::WebviewWindow, title: &str, text: &str) {
         .set_description(text)
         .show();
 }
-fn confirm(window: &tauri::WebviewWindow, text: &str, button: &str) -> bool {
+pub(crate) fn confirm(window: &tauri::WebviewWindow, text: &str, button: &str) -> bool {
     let result = MessageDialog::new()
         .set_parent(window)
         .set_title("Zakaz SPB · Codex")

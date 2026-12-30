@@ -15,9 +15,10 @@ async function main() {
   for (const [route, file] of [['/workspace/ui.js', 'ui.js'], ['/workspace/documents.js', 'documents.js'], ['/workspace/ui.css', 'ui.css'], ['/workspace/i18n/ru.js', 'i18n/ru.js']]) {
     assets.set(route, {type: route.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.resolve(__dirname, '../src', file))});
   }
-  for (const suffix of ['js','css']) {
+  for (const file of ['catalog.js','discovery.js','agents.js','catalog.css','agents.css']) {
+    const suffix=file.split('.')[1];
     const asset=assets.get('/workspace/ui.' + suffix);
-    const addition=fs.readFileSync(path.resolve(__dirname, '../src/catalog.' + suffix));
+    const addition=fs.readFileSync(path.resolve(__dirname, '../src/' + file));
     asset.body=Buffer.concat(suffix==='js'?[addition, Buffer.from('\n'), asset.body]:[asset.body, Buffer.from('\n'), addition]);
   }
   for(const suffix of ['js','css']){
@@ -29,6 +30,7 @@ async function main() {
   const tasks = statuses.map((status, i) => ({id: i + 1, project: 'preview', title: i === 1 ? 'New task' : `Проверка перевода: ${status}`, description: 'Settings\n\nUser-authored text stays unchanged.', tags: ['todo'], status, position: i, human: false, priority: 1, url: '', comments: 1, created_at: '2026-12-31T22:30:00Z', updated_at: '2026-12-31T22:30:00Z', ...(i === 1 ? {waiting_on: [1]} : {})}));
   const projects = [{id: 1, slug: 'preview', name: 'Settings', repos: [], repo_urls: [], color: 'green', open: 4, total: 5, created_at: tasks[0].created_at}];
   const board = {changes: 'preview', done_hidden: 0, events_kept: 1000, hidden_properties: [], projects, statuses, tasks, version: 'preview'};
+  if(process.env.EMPTY_BOARD) { board.projects=[]; board.tasks=[]; }
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     const json = (value, status = 200) => {
@@ -41,6 +43,11 @@ async function main() {
       const page={items:[],next_offset:null};
       return json({purchases:page,contracts:page,suppliers:page,prices:page});
     }
+    if (request.method === 'POST' && url.pathname === '/workspace/agents')return json({items:[]});
+    if (request.method === 'POST' && url.pathname === '/workspace/pick')return json({
+      rows:[{id:'123',title:'Поставка бумаги для офиса',customer:'Учебный центр · пример',offer_count:0,deadline:'2027-02-12T14:00',max_sum:'99000.00',detail_url:'https://example.org/123'}],
+      shown:1,matched:1,all_pages_read:true,unique_seen:1
+    });
     if (request.method === 'POST' && url.pathname === '/workspace/profiles')return json({items:[],next_offset:null});
     if (request.method === 'POST' && url.pathname === '/workspace/settings') return json({roles: [], views: [], configured: false});
     if (request.method === 'POST' && url.pathname === '/workspace/task_context') return json({card: null, runs: []});

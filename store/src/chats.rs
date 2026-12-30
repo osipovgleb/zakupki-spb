@@ -1,0 +1,63 @@
+// Only the authenticated desktop bridge uses these operations.
+use super::{Result, bad, ensure, required, valid_key};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    List {
+        task: Option<i64>,
+        #[serde(default)]
+        offset: u32,
+    },
+    Get {
+        thread: String,
+        before: Option<i64>,
+    },
+    Start {
+        thread: String,
+        agent: String,
+        revision: u32,
+        task: Option<i64>,
+        model: String,
+        message: String,
+    },
+    Append {
+        thread: String,
+        role: String,
+        message: String,
+    },
+}
+impl Operation {
+    pub fn validate(&self) -> Result<()> {
+        let valid = match self {
+            Self::List { task, .. } => task.is_none_or(|id| id > 0),
+            Self::Get { thread, before } => valid_key(thread) && before.is_none_or(|n| n > 0),
+            Self::Start {
+                thread,
+                agent,
+                task,
+                model,
+                message,
+                ..
+            } => {
+                valid_key(thread)
+                    && required(agent, 80)
+                    && task.is_none_or(|id| id > 0)
+                    && required(model, 180)
+                    && required(message, 65536)
+            }
+            Self::Append {
+                thread,
+                role,
+                message,
+            } => {
+                valid_key(thread)
+                    && matches!(role.as_str(), "user" | "assistant" | "event" | "error")
+                    && required(message, 2_000_000)
+            }
+        };
+        ensure!(valid, bad("Проверьте параметры чата"));
+        Ok(())
+    }
+}

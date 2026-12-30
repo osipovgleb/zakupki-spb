@@ -1,3 +1,5 @@
+mod account;
+mod agents;
 mod codex;
 mod services;
 
@@ -18,6 +20,7 @@ fn external(url: &Url) {
 fn launch() -> Result<()> {
     let mut supervisor = Some(services::Supervisor::start()?);
     let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![agents::agent_bridge])
         .menu(|app| {
             let app_menu = SubmenuBuilder::new(app, "Zakaz SPB")
                 .about_with_text("О программе Zakaz SPB", None)
