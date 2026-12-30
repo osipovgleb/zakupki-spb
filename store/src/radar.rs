@@ -70,7 +70,7 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     }
     let mut status: Value = serde_json::from_str(&db.query_row(
         "SELECT json_object(
-        'minutes',minutes,'revision',revision,'excluded_count',(SELECT count(*) FROM feed_exclusions),
+        'minutes',minutes,'revision',revision,'excluded_count',(SELECT count(*) FROM archived_feed),
         'attempted',attempted,'refreshed',refreshed,'warning',warning,
         'due',minutes>0 AND (attempted=0 OR attempted+minutes*60<=?1)) FROM feed",
         [now],
@@ -84,7 +84,7 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
         };
         let archived = super::sqlite::read_many(
             db,
-            "SELECT body FROM feed_exclusions ORDER BY rowid DESC",
+            "SELECT body FROM archived_feed ORDER BY position DESC",
             [],
         )?;
         if !archived.is_empty()
@@ -121,11 +121,12 @@ fn forecast(e: &Estimate) -> Result<Option<Value>> {
 const LATEST:&str="SELECT r.body,r.recorded_at,
     json_extract(c.body,'$.title'),json_extract(c.body,'$.url'),
     (SELECT json_group_array(json_object('project',l.project,'task',l.task,'profile',l.profile,'id',l.purchase))
-     FROM purchase_locations l WHERE l.source_key=i.source_key), i.source_key,
+     FROM purchase_locations l WHERE l.source_key=i.source_key AND NOT EXISTS(SELECT 1 FROM archived_tasks a WHERE a.task=l.task AND a.project=l.project)), i.source_key,
     c.revision, length(trim(coalesce(json_extract(c.body,'$.decision'),'')))>0,
     (SELECT count(*) FROM research_links x WHERE x.profile=r.profile AND x.purchase=r.purchase),
     (SELECT t.project FROM research_transfers t WHERE t.source_key=i.source_key),
-    EXISTS(SELECT 1 FROM feed_exclusions e WHERE i.source_key='estore:' || e.purchase), c.stage
+    i.source_key IN (SELECT source_key FROM closed_sources), c.stage,
+    (SELECT column_id FROM research_columns m WHERE m.profile=r.profile AND m.purchase=r.purchase AND m.revision=r.revision)
     FROM research r
     JOIN purchase_identities i ON i.profile=r.profile AND i.purchase=r.purchase
     JOIN cards c ON c.profile=r.profile AND c.purchase=r.purchase AND c.revision=(
@@ -146,11 +147,28 @@ fn latest(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<Ve
         item["links"] = serde_json::from_str(row.get_ref(4)?.as_str()?)?;
         item["source_key"] = json!(row.get::<_, String>(5)?);
         item["archived"] = json!(row.get::<_, bool>(10)?);
+        item["column"] = json!(row.get::<_, Option<String>>(12)?);
+        super::workflow::legacy_state(&mut item, &row.get::<_, String>(11)?);
         if let Some(project) = row.get::<_, Option<String>>(9)? {
             item["destination"] = json!(project);
         }
         // The board compares the journal with the independently stored purchase.
         // Keep this summary out of journal revisions and the agent's write payload.
+        let p = item["profile"].as_str().unwrap_or_default();
+        let k = item["id"].as_str().unwrap_or_default();
+        let (waiting,open,priced,problem,queued,event)=db.query_row("SELECT
+            EXISTS(SELECT 1 FROM personal_tasks a JOIN notes n USING(note) WHERE a.profile=?1 AND a.purchase=?2 AND a.blocking=1 AND n.state!='done' AND n.note NOT IN (SELECT note FROM cancelled_notes)),
+            (SELECT count(*) FROM note_purchase_scope a JOIN notes n USING(note) WHERE a.profile=?1 AND a.purchase=?2 AND n.state!='done' AND n.note NOT IN (SELECT note FROM cancelled_notes)),
+            (SELECT count(*) FROM research_links a JOIN cards c ON c.profile=a.profile AND c.purchase=a.related WHERE a.profile=?1 AND a.purchase=?2 AND c.revision=(SELECT max(revision) FROM cards n WHERE n.profile=c.profile AND n.purchase=c.purchase) AND json_extract(c.body,'$.price_kopecks') IS NOT NULL),
+            (SELECT error FROM tender_followups WHERE profile=?1 AND purchase=?2),
+            (SELECT reason FROM tender_followups WHERE profile=?1 AND purchase=?2 AND error IS NULL),
+            (SELECT max(seq) FROM tender_events WHERE profile=?1 AND purchase=?2)",params![p,k],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,u32>(1)?,r.get::<_,u32>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<i64>>(5)?)))?;
+        item["waiting"] = json!(waiting);
+        item["open_tasks"] = json!(open);
+        item["priced_count"] = json!(priced);
+        item["followup_error"] = json!(problem);
+        item["followup"] = json!(queued);
+        item["last_event"] = json!(event);
         if id.is_none() {
             let stage: String = row.get(11)?;
             item["in_research"] = json!(
@@ -162,6 +180,7 @@ fn latest(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<Ve
             item["purchase_revision"] = json!(row.get::<_, i64>(6)?);
             item["has_decision"] = json!(row.get::<_, bool>(7)?);
             item["related_count"] = json!(row.get::<_, i64>(8)?);
+            item["related_ids"]=serde_json::from_str(&db.query_row("SELECT json_group_array(related) FROM research_links WHERE profile=?1 AND purchase=?2",params![item["profile"].as_str(),item["id"].as_str()],|row|row.get::<_,String>(0))?)?;
         }
         if !item["estimate"].is_null() {
             item["forecast"] = json!(forecast(&serde_json::from_value(
@@ -186,6 +205,12 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         .ok_or_else(|| bad("Укажите закупку"))?;
     let tx = db.transaction()?;
     let old = latest(&tx, Some(profile), Some(id))?.pop();
+    if op != "research_get" {
+        super::workflow::active(&tx, profile, id)?;
+        if op == "research_enqueue" {
+            super::workflow::check_link(&tx, profile, id)?;
+        }
+    }
     if op == "research_get" {
         let mut item = old.ok_or(Fault::Missing)?;
         let mut query=tx.prepare("SELECT body,recorded_at FROM research WHERE profile=?1 AND purchase=?2 ORDER BY revision DESC")?;
@@ -205,6 +230,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
                SELECT max(n.revision) FROM cards n WHERE n.profile=c.profile AND n.purchase=c.purchase
              ) ORDER BY c.recorded_at DESC,c.purchase",
             params![profile,id])?);
+        super::workflow::detail(&tx, profile, id, &mut item)?;
         return Ok(item);
     }
     if op == "research_link" {
@@ -213,6 +239,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             .as_str()
             .filter(|s| valid_key(s) && *s != id)
             .ok_or_else(|| bad("Выберите другую закупку"))?;
+        super::workflow::check_link(&tx, profile, related)?;
         match v["linked"].as_bool() {
             Some(true) => {
                 let stage: String = tx.query_row(
@@ -242,6 +269,10 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
     }
     let data = if op == "research_reply" {
         let old = old.ok_or(Fault::Missing)?;
+        ensure!(
+            old["workflow"].as_str().is_none_or(|s| s == "research"),
+            bad("Откройте чат одобренного тендера")
+        );
         let task = v["task"]
             .as_i64()
             .filter(|t| *t > 0)
@@ -308,6 +339,10 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             "next_action":"Проверить состав и требования закупки","risks":"","deadline":v["deadline"],"customer":v["customer"],"number":v["number"],"max_sum":v["max_sum"]})
     } else {
         let old = old.ok_or(Fault::Missing)?;
+        ensure!(
+            old["workflow"].as_str().is_none_or(|s| s == "research"),
+            bad("Исследование уже завершено. Проверьте решение.")
+        );
         let change: ResearchUpdate = serde_json::from_value(v.clone()).map_err(bad)?;
         if let Some(name) = &change.delegate_to {
             ensure!(change.phase != Phase::Ready && required(name,80)
@@ -352,6 +387,13 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             .estimate
             .map(|e| json!(e))
             .unwrap_or_else(|| old["estimate"].clone());
+        super::workflow::validate_estimate(
+            &tx,
+            profile,
+            id,
+            &estimate,
+            change.phase == Phase::Ready,
+        )?;
         let complete = if estimate.is_null() {
             false
         } else {

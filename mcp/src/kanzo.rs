@@ -11,13 +11,21 @@ pub use common::runtime::KANZO;
 static PUBLISH: Mutex<()> = Mutex::const_new(());
 
 fn purchase_work_stage(group: &Value) -> Option<&str> {
+    if group["archived"] == 1 || group["managed"] == 1 {
+        return None;
+    }
     group["purchase"]["stage"]
         .as_str()
         .filter(|stage| common::on_purchases_board(stage))
 }
 
 pub fn hidden_purchase_tasks(groups: &Value) -> HashSet<i64> {
-    let mut hidden = HashSet::new();
+    let mut hidden: HashSet<i64> = groups["archived_tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect();
     for group in groups["items"].as_array().into_iter().flatten() {
         let canonical = group["links"]
             .as_array()
@@ -44,7 +52,7 @@ fn board_list(projects: &Value, group: Option<&Value>) -> Result<Value> {
         research["linked"] = json!(group["in_research"] == 1);
     }
     let mut boards = vec![
-        json!({"kind":"notes","name":"Мои заметки","tool":null}),
+        json!({"kind":"notes","name":"Мои задачи","tool":null}),
         research,
         json!({"kind":"primary","name":"Закупки","project":"zakupki","tool":null}),
     ];
@@ -133,6 +141,10 @@ impl Gateway {
             "kanzo_update" => {
                 let patch: TaskEdit = serde_json::from_value(a)?;
                 ensure!(patch.task > 0, "Некорректная задача");
+                let groups = self
+                    .post(STORE, "purchase_groups", json!({"task":patch.task}))
+                    .await?;
+                ensure!(groups["items"][0]["archived"] != 1, "Тендер в архиве");
                 let url = format!("{KANZO}/api/tasks/{}", patch.task);
                 let mut fields = json!({});
                 if let Some(s) = patch.status {
@@ -374,9 +386,9 @@ impl Gateway {
                 };
                 task["purchase_stage"] = json!(stage);
                 task["purchase_details"] = json!({
-                    "id":purchase["id"],
+                    "id":purchase["id"],"revision":purchase["revision"],"title":purchase["title"],"url":purchase["url"],
                     "price_kopecks":purchase["price_kopecks"],
-                    "delivery_date":purchase["delivery_date"],
+                    "delivery_date":purchase["delivery_date"],"plan":purchase["plan"],
                 });
                 true
             });

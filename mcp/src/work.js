@@ -7,7 +7,7 @@ function draggablePurchase(node,source){
   return node;
 }
 
-function installPurchaseDrop(nav,labButton,state,drop){
+function installPurchaseDrop(nav,labButton,state,drop,{orders,notes}={}){
   let dragSource=null,dropTarget=null;
   function highlight(target){
     if(dropTarget===target)return;
@@ -22,27 +22,40 @@ function installPurchaseDrop(nav,labButton,state,drop){
   }
   nav.ownerDocument.addEventListener('dragstart',event=>{
     finishDrag();
-    const source=purchaseSources.get(event.target);
+    const source=purchaseSources.get(event.target)||purchaseSources.get(event.target.closest?.('.card,.feed-row,.local-result'));
     if(!source||event.defaultPrevented||state.group||state.on!=='local')return;
     dragSource=source;
     nav.classList.add('accepts-purchase');
-    event.dataTransfer.effectAllowed='copyMove';
+    event.dataTransfer.effectAllowed=state.dragging?'move':'copyMove';
     if(!event.dataTransfer.types.includes('text/plain'))event.dataTransfer.setData('text/plain','Закупка');
   });
   nav.ownerDocument.addEventListener('dragend',finishDrag,true);
   function dropBoard(event){
     if(!dragSource||state.on!=='local')return null;
-    if(labButton.contains(event.target))return labButton;
-    const node=event.target.closest('.item[data-slug]');
+    // Keep one drop surface while crossing the nested labels, icons and counters.
+    let hit=event.target;
+    if(hit===nav){
+      hit=Array.from(nav.children).find(item=>{
+        const rect=item.getBoundingClientRect();
+        return event.clientY>=rect.top&&event.clientY<rect.bottom&&event.clientX>=rect.left&&event.clientX<rect.right;
+      });
+      if(!hit)return null;
+    }
+    if(labButton.contains(hit))return labButton;
+    if(orders?.contains(hit))return orders;
+    if(notes?.contains(hit))return notes;
+    const node=hit.closest('.item[data-slug]');
     return node&&state.board?.projects.some(p=>p.slug===node.dataset.slug)?node:null;
   }
-  nav.addEventListener('dragover',event=>{
+  function accept(event){
     const target=dropBoard(event);
     highlight(target);
     if(!target)return;
     event.preventDefault();
-    event.dataTransfer.dropEffect='copy';
-  });
+    event.dataTransfer.dropEffect=state.dragging?'move':'copy';
+  }
+  nav.addEventListener('dragenter',accept);
+  nav.addEventListener('dragover',accept);
   nav.addEventListener('dragleave',event=>{
     if(!nav.contains(event.relatedTarget))highlight(null);
   });
@@ -53,6 +66,7 @@ function installPurchaseDrop(nav,labButton,state,drop){
     const source=dragSource;
     finishDrag();
     const destination=target===labButton?{research:true,name:'Исследования'}:
+      target===orders?{orders:true,name:'Закупки'}:target===notes?{notes:true,name:'Мои задачи'}:
       {project:target.dataset.slug,name:target.querySelector('.name').textContent};
     drop(source,destination);
   });
@@ -66,11 +80,10 @@ async function placePurchase(call,source,destination){
     source=card;
   }
   const key={id:source.id};
-  const input=source.from_feed?{...key,from_feed:true}:key;
-  if(destination.research)return call('research_enqueue',input);
+  if(destination.research)return call('research_enqueue',source.from_feed?{...key,from_feed:true}:key);
   if(!destination.project)throw new Error('Выберите доску');
   if(source.from_feed){
-    const saved=await call('feed_save',input);
+    const saved=await call('feed_save',key);
     if(saved.kanzo_warning)throw new Error(saved.kanzo_warning);
     if(destination.project==='zakupki')return saved;
     key.id=saved.id||source.id;

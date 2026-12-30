@@ -60,6 +60,7 @@ impl Sqlite {
         )?;
         db.execute_batch(include_str!("../board-fields.sql"))?;
         super::tenders::init(&db)?;
+        db.execute_batch(include_str!("../workflow.sql"))?;
         super::agents::init(&mut db)?;
         // Workers live in the parent desktop process, never across application restarts.
         db.execute("UPDATE chats SET phase='error' WHERE phase='working'", [])?;
@@ -239,7 +240,11 @@ impl Repository for Sqlite {
         radar::feed(&self.0, op, data)
     }
     fn research(&mut self, op: &str, data: Value) -> Result<Value> {
-        radar::research(&mut self.0, op, data)
+        if op.starts_with("research_") {
+            radar::research(&mut self.0, op, data)
+        } else {
+            super::workflow::command(&mut self.0, op, data)
+        }
     }
     fn search(&self, request: WorkspaceSearch) -> Result<Value> {
         super::lookup::search(&self.0, &request)
@@ -285,6 +290,7 @@ impl Repository for Sqlite {
         task: Option<i64>,
         previous: Option<i64>,
     ) -> Result<Value> {
+        super::workflow::active(&self.0, &k.profile, &k.id)?;
         if let Some(id) = task {
             let n=self.0.execute("INSERT INTO kanzo_links(task,profile,purchase,project) SELECT ?1,?2,?3,?5 WHERE EXISTS (SELECT 1 FROM cards WHERE profile=?2 AND purchase=?3) ON CONFLICT(profile,purchase,project) DO UPDATE SET task=excluded.task WHERE kanzo_links.task=?4",params![id,k.profile,k.id,previous,project])?;
             ensure!(n == 1, Fault::Conflict);
@@ -404,6 +410,7 @@ impl Repository for Sqlite {
             .map(|s| json!(s).as_str().unwrap_or_default().to_owned());
         let rows=read_many(&self.0,"SELECT c.body,c.recorded_at FROM cards c WHERE c.profile=?1
             AND c.revision=(SELECT max(d.revision) FROM cards d WHERE d.profile=c.profile AND d.purchase=c.purchase)
+            AND NOT EXISTS(SELECT 1 FROM purchase_identities i WHERE i.profile=c.profile AND i.purchase=c.purchase AND i.source_key IN (SELECT source_key FROM closed_sources))
             AND (?2 IS NULL OR c.stage=?2) ORDER BY c.recorded_at DESC, c.purchase LIMIT 101 OFFSET ?3",
             params![b.profile,filter,b.offset])?;
         Ok(page(rows, b.offset))
@@ -422,6 +429,7 @@ impl Repository for Sqlite {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::workflow::check_edit(&tx, &c)?;
         let saved = insert_card(&tx, c)?;
         tx.commit()?;
         Ok(saved)

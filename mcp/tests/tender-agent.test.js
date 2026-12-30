@@ -12,6 +12,7 @@ function app({items=[{name:'Главный',revision:1,main:false},agent],native
     assert.equal(bridge,'agent_bridge');
     calls.push([op,data]);
     if(op==='status')return {signedIn,models:[{id:'first'},{id:'default',default:true}]};
+    if(op==='tender_start_error')return {ok:true};
     assert.equal(op,'start');
     if(fail)throw new Error('Лимит');
     return {thread:'chat-1'};
@@ -72,17 +73,20 @@ test('existing research and unavailable assignments never launch a new chat',asy
   await brief.startResearch({...record,created:false});
   await brief.startResearch({...record,phase:'pricing'});
   await assert.rejects(brief.startResearch({...record,links:[],task:null}),/связь/);
-  assert.equal(calls.length,0);
+  assert.deepEqual(calls.map(([op])=>op),['tender_start_error']);
+  assert.match(calls[0][1].error,/связь/);
   await assert.rejects(app({native:false}).brief.startResearch(record),/Mac/);
   const noStar=app({items:[{...agent,main:false}]});
   await assert.rejects(noStar.brief.startResearch(record),/звёздочкой/);
-  assert.deepEqual(noStar.calls.map(([op])=>op),['agents']);
+  assert.deepEqual(noStar.calls.map(([op])=>op),['agents','tender_start_error']);
+  assert.match(noStar.calls.at(-1)[1].error,/звёздочкой/);
 });
 
 test('a rejected start keeps the queue, a later sync error never resubmits the request',async()=>{
   const early=app({fail:true});
   await assert.rejects(early.brief.startResearch(record),/Лимит/);
-  assert.deepEqual(early.calls.map(([op])=>op),['agents','agent_get','start']);
+  assert.deepEqual(early.calls.map(([op])=>op),['agents','agent_get','start','tender_start_error']);
+  assert.deepEqual({...early.calls.at(-1)[1]},{id:'42',revision:1,error:'Лимит'});
   const late=app({late:true});
   const result=await late.brief.startResearch(record);
   assert.match(result.warning,/Чат создан/);

@@ -3,6 +3,7 @@ pub const WORKSPACE_SCOPE: &str = "local";
 
 pub mod research;
 pub mod runtime;
+pub mod workflow;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

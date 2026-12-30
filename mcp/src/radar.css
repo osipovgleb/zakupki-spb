@@ -53,8 +53,9 @@ body:has(main.show-radar) #nav a.active:not(:hover){background:transparent}
  .feed-table th[data-column=title]:first-child{z-index:2}
  .feed-table .feed-row:hover td[data-column=title]:first-child{background:var(--hover)}
 }
-#nav.accepts-purchase :is(.item[data-slug],.research-drop){box-shadow:inset 0 0 0 1px var(--border);border-radius:10px}
-#nav.accepts-purchase :is(.item[data-slug],.research-drop).purchase-target{background:color-mix(in srgb,var(--link) 16%,var(--bg));box-shadow:inset 0 0 0 2px var(--link)}
+#nav.accepts-purchase *{pointer-events:none}
+#nav.accepts-purchase :is(.item[data-slug],.builtin-board){box-shadow:inset 0 0 0 1px var(--border);border-radius:10px}
+#nav.accepts-purchase :is(.item[data-slug],.builtin-board).purchase-target{background:color-mix(in srgb,var(--link) 16%,var(--bg));box-shadow:inset 0 0 0 2px var(--link)}
 #nav .purchase-target .count{font-size:0}
 #nav .purchase-target .count:before{content:"+";font-size:18px;color:var(--link)}
 .feed-row[draggable=true],#catalog .result[draggable=true]{cursor:grab}

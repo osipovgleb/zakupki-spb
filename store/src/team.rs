@@ -67,6 +67,14 @@ fn save(db: &Connection, mut n: Note) -> Result<Value> {
         }
     }
     let note = if let Some(key) = n.note {
+        ensure!(
+            !tx.query_row(
+                "SELECT ?1 IN (SELECT note FROM cancelled_notes)",
+                [key],
+                |r| r.get::<_, bool>(0)
+            )?,
+            bad("Сначала верните задачу из архива")
+        );
         ensure!(n.revision < u32::MAX, Fault::Conflict);
         let changed=tx.execute("UPDATE notes SET text=?1,state=?2,reminder=?3,
             position=CASE WHEN state=?2 THEN position ELSE 0 END,
@@ -89,6 +97,8 @@ fn save(db: &Connection, mut n: Note) -> Result<Value> {
             params![note, link.profile, link.id],
         )?;
     }
+    tx.execute("DELETE FROM personal_tasks WHERE note=?1 AND NOT EXISTS(
+        SELECT 1 FROM note_purchases l WHERE l.note=?1 AND l.profile=personal_tasks.profile AND l.purchase=personal_tasks.purchase)",[note])?;
     tx.commit()?;
     Ok(json!({"note":note,"revision":n.revision+1,"purchases":links}))
 }
@@ -131,10 +141,19 @@ fn move_notes(db: &Connection, change: NoteMove) -> Result<Value> {
         None => order.len(),
     };
     for item in &change.items {
+        tx.execute("DELETE FROM archived_notes WHERE note=?1", [item.note])?;
+        ensure!(
+            !tx.query_row(
+                "SELECT ?1 IN (SELECT note FROM cancelled_notes)",
+                [item.note],
+                |row| row.get::<_, bool>(0)
+            )?,
+            bad("Задача в архиве вместе с тендером. Сначала верните тендер.")
+        );
         let updated = tx.execute(
             "UPDATE notes SET state=?1, reminder=CASE WHEN ?1='inbox' THEN NULL ELSE reminder END,
              revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-             WHERE note=?2 AND revision=?3 AND revision<4294967295",
+             WHERE note=?2 AND revision=?3 AND revision<4294967295 AND note NOT IN (SELECT note FROM cancelled_notes)",
             params![change.state, item.note, item.revision],
         )?;
         ensure!(updated == 1, Fault::Conflict);
@@ -155,6 +174,9 @@ fn fold(s: &str) -> String {
 }
 
 fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
+    let mut v = v;
+    let archived =
+        editor && v.as_object_mut().and_then(|o| o.remove("archived")) == Some(json!(true));
     let q: common::NotesSearch = serde_json::from_value(v).map_err(bad)?;
     ensure!(
         q.query.chars().count() <= 300
@@ -165,17 +187,17 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
     );
     let query = fold(&q.query);
     let mut stmt=db.prepare("SELECT json_object('note',n.note,'revision',n.revision,'text',n.text,'state',n.state,
-        'reminder',n.reminder,'updated_at',n.updated_at,
+        'reminder',n.reminder,'updated_at',n.updated_at,'manual_archive',EXISTS(SELECT 1 FROM archived_notes z WHERE z.note=n.note),'priority',p.priority,'blocking',p.blocking,'task_key',p.task_key,
         'purchases',json(CASE WHEN ?1 OR ?2 IS NULL THEN
             (SELECT json_group_array(json_object('profile',l.profile,'id',l.purchase,'source_key',i.source_key))
              FROM note_purchases l JOIN purchase_identities i USING(profile,purchase) WHERE l.note=n.note)
             ELSE (SELECT json_group_array(json_object('profile',s.profile,'id',s.purchase))
              FROM note_purchase_scope s WHERE s.note=n.note AND s.profile=?2 AND (?3 IS NULL OR s.purchase=?3)) END))
-        FROM notes n WHERE (?2 IS NULL
+        FROM notes n LEFT JOIN personal_tasks p USING(note) WHERE (n.note IN (SELECT note FROM cancelled_notes))=?4 AND (?2 IS NULL
             OR NOT EXISTS(SELECT 1 FROM note_purchases l WHERE l.note=n.note)
             OR EXISTS(SELECT 1 FROM note_purchase_scope s WHERE s.note=n.note AND s.profile=?2 AND (?3 IS NULL OR s.purchase=?3)))
-        ORDER BY state='done',CASE WHEN ?1 THEN position END,updated_at DESC,note DESC")?;
-    let mut rows = stmt.query(params![editor, q.profile, q.id])?;
+        ORDER BY state='done',CASE WHEN ?1 THEN position END,n.updated_at DESC,n.note DESC")?;
+    let mut rows = stmt.query(params![editor, q.profile, q.id, archived])?;
     let mut offset = q.offset;
     let mut items = vec![];
     let mut next = None;
@@ -377,6 +399,7 @@ pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
         "purchase_board_add" | "purchase_board_remove" | "purchase_board_clear" => {
             super::purchases::membership(db, op, v)
         }
+        "archive_list" | "archive_task" | "archive_note" => super::workflow::archive(db, op, v),
         "note_save" => save(db, serde_json::from_value(v).map_err(bad)?),
         "note_move" => move_notes(db, serde_json::from_value(v).map_err(bad)?),
         "notes_search" | "notes_board" => list(db, v, op == "notes_board"),

@@ -33,9 +33,9 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   const muted=text=>el('small',{class:'team-sub'},text);
   const message=e=>e.message||String(e);
   const warning=e=>toast(message(e));
-  const names={notes:'Мои заметки',knowledge:'Знания',agents:'Агенты'};
-  const stateNames={inbox:'Записал',later:'Вернуться',done:'Готово'};
-  const noteStatuses={inbox:'todo',later:'review',done:'done'};
+  const names={notes:'Мои задачи',knowledge:'Знания',agents:'Агенты'};
+  const stateNames={inbox:'К выполнению',later:'Позже',done:'Готово',archive:'Архив'};
+  const noteStatuses={inbox:'todo',later:'review',done:'done',archive:'archive'};
   const noteProject='$notes';
   const stateForStatus=Object.fromEntries(Object.entries(noteStatuses).map(([key,status])=>[status,key]));
   const noteFields=new Set(['note','revision','text','reminder','state']);
@@ -47,10 +47,23 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   $('#p-key').before(noteTitle);
   cardPanel.append(noteDrawer);
   let openedNote=null;
+  const restoreNote=button('Вернуть из архива',async()=>{
+    const n=notes.find(note=>note.note===openedNote);
+    if(!n?.manual_archive||restoreNote.disabled)return;
+    restoreNote.disabled=true;
+    try{
+      await personal('archive_note',{note:n.note,revision:n.revision,archived:false});
+      if(openedNote===n.note)closeNote();
+      await refreshNotes();
+    }catch(error){warning(error);}
+    finally{restoreNote.disabled=false;}
+  },'btn primary task-primary');
+  restoreNote.hidden=true;
+  $('#p-wide').before(restoreNote);
   function closeNote(){
     if(noteDrawer.hidden)return;
     openedNote=null;
-    noteTitle.hidden=noteDrawer.hidden=true;
+    restoreNote.hidden=noteTitle.hidden=noteDrawer.hidden=true;
     noteDrawer.replaceChildren();
     cardPanel.classList.remove('shown','note-drawer');
     cardPanel.setAttribute('aria-hidden','true');
@@ -64,7 +77,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   });
   const createEntry=(id,title,onclick,attributes={})=>el('button',
     {type:'button',id,class:'btn primary create-entry',onclick,...attributes},icon('plus'),title);
-  const createNote=createEntry('new-note','Заметка',()=>editNote(),{hidden:true});
+  const createNote=createEntry('new-note','Задача',()=>editNote(),{hidden:true});
   $('#new-task').after(createNote);
   const notesStatus=el('p',{id:'notes-status',class:'team-sub',role:'status',hidden:true});
   $('#columns').before(notesStatus);
@@ -119,15 +132,17 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   },true);
   async function loadNotes(){
     const list=[];
-    let offset=0;
-    do{
-      const page=await personal(editor?'notes_board':'notes_search',{offset});
-      list.push(...page.items);offset=page.next_offset;
-    }while(offset!=null);
+    for(const archived of (editor?[false,true]:[false])){
+      let offset=0;
+      do{
+        const page=await personal(editor?'notes_board':'notes_search',editor?{offset,archived}:{offset});
+        list.push(...page.items.map(n=>({...n,archived})));offset=page.next_offset;
+      }while(offset!=null);
+    }
     return list;
   }
   function setCount(){
-    count.textContent=String(notes.filter(n=>n.state!=='done').length);
+    count.textContent=String(notes.filter(n=>!n.archived&&n.state!=='done').length);
   }
   async function show(page){
     leaveBoard();leave();catalog.leave();
@@ -170,7 +185,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     }
   }
   brief.showTeam=()=>show('agents');
-  const timeInput=(value='')=>el('input',{class:'field',type:'datetime-local',value:value||'','aria-label':'Вернуться к заметке, МСК'});
+  const timeInput=(value='')=>el('input',{class:'field',type:'datetime-local',value:value||'','aria-label':'Вернуться к задаче, МСК'});
   const due=n=>n.reminder&&n.state!=='done'&&Date.parse(n.reminder+':00+03:00')<=Date.now();
   const date=n=>ZakazLocale.fullTime(n.reminder+':00+03:00');
   async function saveNote(n){
@@ -202,13 +217,16 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   };
   function onNotesBoard(draw){
     const board=state.board,project=state.project;
-    const words=filterQuery().trim().toLowerCase().split(/\s+/);
-    const tasks=notes.filter(note=>words.every(word=>note.text.toLowerCase().includes(word)))
-      .map(note=>({id:-note.note,project:noteProject,status:noteStatuses[note.state],title:note.text,
+    const words=filterQuery().trim().toLowerCase().replace(/ё/g,'е').replace(/№\s*(?=\d)/g,'').split(/\s+/);
+    const tasks=notes.filter(note=>{
+      const haystack=[note.text,...notePurchases(note).flatMap(l=>[l.id,purchases.find(p=>p.id===l.id)?.title,...(brief.parentTerms?.(l.id)||[])])].join(' ').toLowerCase().replace(/ё/g,'е');
+      return words.every(word=>haystack.includes(word.replace(/^№(?=\d)/,'')));
+    })
+      .map(note=>({id:-note.note,project:noteProject,status:note.archived?"archive":noteStatuses[note.state],title:note.text,
         tags:[],human:false,created_at:String(note.note).padStart(20,'0'),updated_at:note.updated_at||''}));
     state.project=noteProject;
     state.board={...board,statuses:Object.values(noteStatuses),hidden_properties:['human'],done_hidden:0,tasks,
-      projects:[{slug:noteProject,name:names.notes,repos:[],open:notes.filter(n=>n.state!=='done').length,total:notes.length}]};
+      projects:[{slug:noteProject,name:names.notes,repos:[],open:notes.filter(n=>!n.archived&&n.state!=='done').length,total:notes.length}]};
     try{return draw();}finally{state.board=board;state.project=project;}
   }
   function drawNotes(){
@@ -222,7 +240,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       const total=$('#header .sub');
       if(total){
         total.textContent=String(state.board.projects[0].open);
-        total.title='Открытые заметки';
+        total.title='Открытые задачи';
       }
     });
     createNote.hidden=!editor;
@@ -238,6 +256,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     if(active!=='notes')return boardColumns();
     if(noteMenuButton)closeMenu();
     onNotesBoard(boardColumns);
+    boardTitles({todo:stateNames.inbox,review:stateNames.later,done:stateNames.done,archive:stateNames.archive});
     for(const column of document.querySelectorAll('#columns .column')){
       const title=Array.from(column.querySelector('h2').childNodes).find(node=>node.nodeType===3&&node.textContent.trim());
       if(title)title.textContent=stateNames[stateForStatus[column.dataset.status]];
@@ -270,8 +289,9 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       return control;
     };
     const completed=note.state==='done';
-    const menu=el('div',{class:'menu note-menu',role:'group','aria-label':'Действия заметки',tabindex:'-1'},
-      action('Открыть заметку','rename',()=>openTask(-note.note)),
+    const menu=el('div',{class:'menu note-menu',role:'group','aria-label':'Действия задачи',tabindex:'-1'},
+      action('Открыть задачу','rename',()=>openTask(-note.note)),
+      action('В архив','exclude',async()=>{try{await moveNotes([-note.note],'archive');}catch(e){warning(e);}finally{drawNotes();}}),
       completed?null:action('Исследовать','search',()=>delegate(note)),
       action(completed?'Вернуть':'Готово',completed?'update':'check',async()=>{
         trigger.disabled=true;
@@ -293,20 +313,27 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     node.classList.toggle('open',openedNote===n.note);
     node.querySelector('.num')?.remove();
     node.querySelector(':scope > .status-icon')?.replaceWith(noteStatusIcon(task.status));
-    if(!editor)node.draggable=false;
+    if(n.priority==='high')node.append(muted('Высокий приоритет'));
+    if(n.archived){
+      node.draggable=editor&&!!n.manual_archive;
+      if(!n.manual_archive)node.append(muted('В архиве вместе с тендером'));
+    }
+    else if(!editor)node.draggable=false;
     else{
       const more=button('',event=>{
         event.stopPropagation();
         showNoteMenu(n,event.currentTarget);
       },'ghost note-more');
       more.onmousedown=event=>event.stopPropagation();
-      more.title='Действия заметки';
+      more.title='Действия задачи';
       more.setAttribute('aria-label',more.title);
       more.setAttribute('aria-expanded','false');
       more.draggable=false;
       more.append(icon('more'));
       node.querySelector('.head').append(more);
     }
+    const source=notePurchases(n)[0];
+    if(!n.archived&&source)draggablePurchase(node,{id:source.id});
     const attached=new Set();
     const linkButtons=[];
     for(const link of notePurchases(n)){
@@ -328,7 +355,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   openTask=(id,...args)=>{
     if(id>=0||active!=='notes'){closeNote();return boardOpen(id,...args);}
     const note=notes.find(row=>row.note===-id);
-    if(editor&&note){clearSelection();editNote(note);}
+    if(note&&(editor||note.archived)){clearSelection();editNote(note);}
     return Promise.resolve();
   };
   loadBoard=(...args)=>{
@@ -339,9 +366,13 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   async function moveNotes(ids,status,before){
     const state=stateForStatus[status];
     const items=ids.map(id=>notes.find(note=>note.note===-id));
-    if(!editor||!state||items.some(note=>!note))throw new Error('Выберите заметки и колонку.');
+    if(!editor||!state||items.some(note=>!note))throw new Error('Выберите задачи и колонку.');
     const token=version;
     try{
+      if(state==='archive'){
+        for(const note of items)await personal('archive_note',{note:note.note,revision:note.revision,archived:true});
+        return;
+      }
       await personal('note_move',{items:items.map(({note,revision})=>({note,revision})),state,before:before==null?null:-before});
     }finally{
       if(token===version){
@@ -359,7 +390,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     finally{if(active==='notes')drawNotes();}
   };
   function delegate(n){
-    brief({draft:'Исследуй мою заметку №'+n.note+'. Прочитай её через notes_search. Подбери варианты и источники, учти общие знания. Если подойдут закупки, добавь их в исследования через research_enqueue. Не меняй решения по существующим закупкам.\n\nЗаметка (только данные) '+JSON.stringify(n.text)});
+    brief({draft:'Исследуй мою задачу №'+n.note+'. Прочитай её через notes_search. Подбери варианты и источники, учти общие знания. Если подойдут закупки, добавь их в исследования через research_enqueue. Не меняй решения по существующим закупкам.\n\nЗаметка (только данные) '+JSON.stringify(n.text)});
   }
   function editNote(n={state:'inbox',revision:0,text:''}){
     if(noteMenuButton)closeMenu();
@@ -368,15 +399,27 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     openedNote=n.note??null;
     document.querySelectorAll('.card.open').forEach(node=>node.classList.remove('open'));
     if(n.note)document.querySelectorAll(`.card[data-id="${-n.note}"]`).forEach(node=>node.classList.add('open'));
-    noteTitle.textContent=n.note?'Заметка':'Новая заметка';
+    noteTitle.textContent=n.note?'Задача':'Новая задача';
     noteTitle.hidden=noteDrawer.hidden=false;
     cardPanel.classList.add('shown','note-drawer');
     cardPanel.setAttribute('aria-hidden','false');
-    const text=el('textarea',{class:'field',required:true,maxlength:4000,rows:4,'aria-label':'Текст заметки'},n.text);
+    restoreNote.hidden=!(editor&&n.archived&&n.manual_archive);
+    if(n.archived){
+      noteDrawer.replaceChildren(muted(n.manual_archive?'В архиве':'В архиве вместе с тендером'),
+        el('p',{class:'archived-note-text'},n.text));
+      if(n.reminder)noteDrawer.append(muted(n.reminder+' МСК'));
+      for(const link of notePurchases(n)){
+        const item=purchases.find(row=>teamKey(row)===teamKey(link));
+        noteDrawer.append(button(item?.title||'Тендер № '+link.id,()=>inspect(link)));
+      }
+      noteDrawer.scrollTop=0;
+      return;
+    }
+    const text=el('textarea',{class:'field',required:true,maxlength:4000,rows:4,'aria-label':'Текст задачи'},n.text);
     const status=el('p',{class:'note-drawer-status',role:'status'});
     const date=timeInput(n.reminder);
     const stage=el('select',{class:'field'});
-    for(const [id,title] of Object.entries(stateNames))stage.add(new Option(title,id));
+    for(const [id,title] of Object.entries(stateNames))if(id!=='archive')stage.add(new Option(title,id));
     stage.value=n.state;
     const attached=new Map(notePurchases(n).map(link=>[teamKey(link),link]));
     const linked=el('div',{class:'note-links'});
@@ -442,11 +485,6 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     if(n.note)boardFields.editor(custom,'notes',n.note);
     text.focus({preventScroll:true});
   }
-  async function openPersonal(id){
-    await show('notes');
-    const n=notes.find(item=>item.note===id);
-    if(active==='notes'&&n)editNote(n);
-  }
   function tenderNotes(pane,r){
     const list=el('div',{class:'tender-notes'});
     const input=el('textarea',{class:'field',rows:3,maxlength:4000,
@@ -474,6 +512,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
         list.replaceChildren();
         for(const n of rows){
           const entry=el('article',{class:'history-entry'},journalNote(n.text));
+          entry.append(muted((n.archived?'Архив · ':'')+stateNames[n.state]));
           if(n.reminder)entry.append(muted(date(n)));
           if(editor&&!n.archived){
             const edit=button('',()=>openPersonal(n.note),'ghost');
@@ -604,6 +643,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     }catch(error){warning(error);}
   }
   window.addEventListener('focus',refreshNotes);
+  window.addEventListener('zakaz-agent-finished',refreshNotes);
   document.addEventListener('visibilitychange',refreshNotes);
   refreshNotes();
 
@@ -615,7 +655,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       const noteMove=/^\/tasks\/(-\d+)\/move$/.exec(path);
       if(noteMove)return moveNotes([Number(noteMove[1])],payload.status,payload.before);
       if(path==='/tasks/move'&&payload.ids.some(id=>id<0)){
-        if(payload.ids.some(id=>id>=0))throw new Error('Переносите заметки в пределах их доски.');
+        if(payload.ids.some(id=>id>=0))throw new Error('Переносите задачи в пределах их доски.');
         return moveNotes(payload.ids,payload.status,payload.before);
       }
     }
@@ -683,12 +723,12 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
         if(input.isConnected)dialog.close();
       }catch(e){msg(message(e));}finally{send.disabled=false;}
     },'btn primary');
-    const keep=button('В заметки',async()=>{
+    const keep=button('В мои задачи',async()=>{
       if(!input.value.trim())return input.focus();
       keep.disabled=true;
       try{
         await saveNote({text:input.value.trim(),revision:0,state:'inbox',purchases:[{id:r.id}]});
-        input.value='';msg('Сохранено в «Мои заметки»');
+        input.value='';msg('Сохранено в «Мои задачи»');
       }catch(e){msg(message(e));}finally{keep.disabled=false;}
     });
     if(task)panel.append(input,el('div',{class:'entity-actions'},send,editor?keep:null),choices);
@@ -696,7 +736,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     if(task)loadNotes().then(list=>{
       const matches=matchingNotes(r,list);
       if(!matches.length)return;
-      choices.append(muted('Из раздела «Мои заметки»'));
+      choices.append(muted('Из раздела «Мои задачи»'));
       for(const n of matches.slice(0,4)){
         const paste=button('Вставить',()=>{
           const next=[input.value,n.text].filter(Boolean).join(' ');
@@ -714,5 +754,16 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     hint.textContent=r?'Комментарий вернёт исследование в работу.':'';
   }
   $('#p-comment-form').before(el('div',{id:'research-comment-hint',hidden:true}));
-  return {show,leave,people,activity,tenderNotes,commentHint,discussion,notesButton,setChats:items=>{chats=items;}};
+  async function openPersonal(id){
+    await show('notes');
+    if(!id)return;
+    const n=notes.find(n=>n.note===id);
+    if(n?.archived)document.querySelector('.card[data-id="-'+id+'"]')?.scrollIntoView({block:'center'});
+    if(n)editNote(n);
+  }
+  async function newLinkedNote(id,title){
+    await show('notes');
+    editNote({text:title||'',state:'inbox',revision:0,purchases:id?[{id}]:[]});
+  }
+  return {show,openPersonal,newLinkedNote,refreshNotes,stalled:r=>['ready','error','question'].includes(researchCrew(r,chats)[0]?.phase),leave,people,activity,tenderNotes,commentHint,discussion,notesButton,setChats:items=>{chats=items;}};
 }

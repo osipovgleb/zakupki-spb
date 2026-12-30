@@ -17,7 +17,7 @@ struct Area {
 const AREAS: &[Area] = &[
     Area {
         key: "notes",
-        label: "Мои заметки",
+        label: "Мои задачи",
         count: "SELECT count(*) FROM notes",
         requires: &[],
         clear: "DELETE FROM notes",
@@ -76,7 +76,7 @@ const AREAS: &[Area] = &[
         label: "Проекты и задачи Kanzo",
         count: "",
         requires: &[],
-        clear: "DELETE FROM research_replies; DELETE FROM purchase_boards; DELETE FROM kanzo_links; DELETE FROM agent_runs; UPDATE chats SET task=NULL; DELETE FROM work_state WHERE item LIKE 'task:%'",
+        clear: "DELETE FROM archived_tasks; DELETE FROM research_replies; DELETE FROM purchase_boards; DELETE FROM kanzo_links; DELETE FROM agent_runs; UPDATE chats SET task=NULL; DELETE FROM work_state WHERE item LIKE 'task:%'",
     },
     Area {
         key: "views",
@@ -90,7 +90,7 @@ const AREAS: &[Area] = &[
         label: "Исследования и расчёты",
         count: "SELECT count(*) FROM research WHERE revision=1",
         requires: &[],
-        clear: "DELETE FROM research_transfers; DELETE FROM research_links; DELETE FROM research",
+        clear: "DELETE FROM tender_followups; DELETE FROM personal_tasks; DELETE FROM research_transfers; DELETE FROM research_links; DELETE FROM research",
     },
     Area {
         key: "documents",

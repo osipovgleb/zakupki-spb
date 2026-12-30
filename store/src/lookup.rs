@@ -21,7 +21,7 @@ const LATEST: &str = "
         WHERE n.profile=c.profile AND n.purchase=c.purchase)";
 const FIELDS: &str = "
     'profile',c.profile,'id',c.purchase,'task',l.task,'source_key',i.source_key,
-    'title',json_extract(c.body,'$.title'),'url',json_extract(c.body,'$.url'),'stage',c.stage,
+    'plan',json_extract(c.body,'$.plan'),'title',json_extract(c.body,'$.title'),'url',json_extract(c.body,'$.url'),'stage',c.stage,
     'decision',json_extract(c.body,'$.decision'),'decision_url',json_extract(c.body,'$.decision_url'),
     'summary',json_extract(c.body,'$.result.summary'),'evidence_url',json_extract(c.body,'$.result.evidence_url'),
     'price_kopecks',json_extract(c.body,'$.price_kopecks'),'delivery_date',json_extract(c.body,'$.delivery_date')";
@@ -45,6 +45,13 @@ fn group(
     let mut seen = HashSet::new();
     while let Some(row) = rows.next()? {
         let mut item: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if item["plan"].is_object() {
+            super::workflow::decorate(db, &mut item)?;
+        }
+        let managed = item.as_object_mut().and_then(|m| m.remove("managed")) == Some(json!(1));
+        if q.on_purchases_board && managed {
+            continue;
+        }
         if q.on_purchases_board
             && unique
             && !item["stage"]
@@ -74,8 +81,12 @@ fn group(
             Some("other") => "другой документ",
             _ => "",
         };
+        let parent = item
+            .as_object_mut()
+            .and_then(|fields| fields.remove("parent_terms"))
+            .unwrap_or_default();
         if !words.is_empty() {
-            let mut text = format!("{stage} {kind}");
+            let mut text = format!("{stage} {kind} {}", parent.as_str().unwrap_or_default());
             for value in item.as_object().unwrap().values().filter_map(Value::as_str) {
                 text.push(' ');
                 text.push_str(value);
@@ -112,12 +123,18 @@ fn group(
 
 pub fn search(db: &Connection, q: &WorkspaceSearch) -> Result<Value> {
     use SearchKind::*;
-    let words: Vec<_> = q.query.split_whitespace().map(folded).collect();
+    let words: Vec<_> = q
+        .query
+        .split_whitespace()
+        .map(|s| folded(s.trim_start_matches('№')))
+        .collect();
     let purchases = format!(
-        "SELECT json_object({FIELDS},'linked_tasks',json((SELECT json_group_array(k.task)
+        "SELECT json_object({FIELDS},'managed',EXISTS(SELECT 1 FROM tender_states t WHERE t.source_key=i.source_key AND t.state!='research'),'parent_terms',(SELECT group_concat(r.purchase||' '||coalesce(json_extract(r.body,'$.number'),'')||' '||json_extract(d.body,'$.title')||' '||coalesce(json_extract(r.body,'$.customer'),'')) FROM research r JOIN cards d USING(profile,purchase)
+          WHERE r.profile=c.profile AND (r.purchase=c.purchase OR r.purchase IN (SELECT l.purchase FROM research_links l WHERE l.profile=c.profile AND l.related=c.purchase)) AND r.revision=(SELECT max(revision) FROM research n WHERE n.profile=r.profile AND n.purchase=r.purchase) AND d.revision=(SELECT max(revision) FROM cards n WHERE n.profile=d.profile AND n.purchase=d.purchase)),
+          'linked_tasks',json((SELECT json_group_array(k.task)
           FROM purchase_identities sibling JOIN kanzo_links k ON k.profile=sibling.profile AND k.purchase=sibling.purchase
           WHERE sibling.source_key=i.source_key)))
-        {CURRENT} {LATEST}
+        {CURRENT} {LATEST} AND i.source_key NOT IN (SELECT source_key FROM closed_sources)
         ORDER BY c.recorded_at DESC,c.profile,c.purchase"
     );
     // A contract may already have a result or be in progress before the first attachment.

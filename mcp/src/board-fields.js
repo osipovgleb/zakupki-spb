@@ -2,10 +2,10 @@ function installBoardFields(call){
   const boards={
     research:{title:'Исследования',icon:'search',standard:[
       ['description','Описание','.desc'],['priority','Приоритет','.prio'],['tags','Метки','.tags .tag:not(.url)'],['url','Ссылка','.tag.url'],
-      ['phase','Этап исследования','.research-meta,.research-phase'],['estimate','Оценка расходов','.radar-math'],
+      ['phase','Состояние тендера','.research-meta,.research-phase'],['estimate','Оценка расходов','.radar-math'],
       ['deadline','Цена тендера и срок','.feed-sub'],['risks','Риски','.r-risk'],['next','Следующий шаг','.r-next'],
       ['agents','Исполнители','.team-crew']]},
-    notes:{title:'Мои заметки',icon:'rename',standard:[
+    notes:{title:'Мои задачи',icon:'rename',standard:[
       ['reminder','Напоминание','.note-date'],['purchases','Связанные закупки','.note-purchase']]},
     purchases:{title:'Закупки',icon:'catalog-purchases',standard:[
       ['description','Описание','.desc'],['priority','Приоритет','.prio'],['tags','Метки','.tags .tag:not(.url)'],['url','Ссылка','.tag.url'],

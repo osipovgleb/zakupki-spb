@@ -166,6 +166,7 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
     switch(key){
       case 'phase':{
         const record=recordFor(row);
+        if(record&&typeof studyLabel==='function'&&(record.in_research||record.destination||record.workflow||record.archived))return studyLabel(record);
         if(record?.in_research===false&&record.purchase_stage)return stageTitle(record.purchase_stage);
         return record?(phases[record.phase]||'Открыть'):null;
       }
@@ -383,7 +384,7 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
       tr.onclick=event=>{
         if(!event.target.closest('button')&&!window.getSelection()?.toString())drawer.show(row);
       };
-      tbody.append(row.excluded?tr:draggablePurchase(tr,{id:row.id,title:row.title,from_feed:true}));
+      tbody.append(draggablePurchase(tr,{id:row.id,title:row.title,from_feed:true,excluded:!!row.excluded}));
     }
     table.append(cols,el('thead',{},headers),tbody);
     container.append(table);

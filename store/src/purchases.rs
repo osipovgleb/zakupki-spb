@@ -46,7 +46,7 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
             "SELECT json_object('source_key',source_key,'task',task,
                      'projects',json_group_array(project))
              FROM purchase_locations
-             WHERE source_key IN (
+             WHERE NOT EXISTS(SELECT 1 FROM archived_tasks a WHERE a.task=purchase_locations.task AND a.project=purchase_locations.project) AND source_key NOT IN (SELECT source_key FROM closed_sources) AND source_key IN (
                 SELECT 'estore:' || json_extract(f.value,'$.id')
                 FROM feed CROSS JOIN json_each(feed.payload,'$.rows') f
              )
@@ -58,22 +58,25 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
     let mut items = read_many(
         db,
         "SELECT json_object('source_key', source.source_key,
-          'purchase', json((SELECT json_object('id',i.purchase,
+          'managed',EXISTS(SELECT 1 FROM tender_states t WHERE t.source_key=source.source_key AND t.state!='research'),
+          'archived',source.source_key IN (SELECT source_key FROM closed_sources),
+          'purchase', json((SELECT json_object('id',i.purchase,'profile',i.profile,'revision',c.revision,
             'title',json_extract(c.body,'$.title'),
             'url',json_extract(c.body,'$.url'),'stage',c.stage,
             'decision',json_extract(c.body,'$.decision'),
-            'price_kopecks',json_extract(c.body,'$.price_kopecks'),
+            'plan',json_extract(c.body,'$.plan'),'price_kopecks',json_extract(c.body,'$.price_kopecks'),
             'delivery_date',json_extract(c.body,'$.delivery_date'),
             'result',json_extract(c.body,'$.result'))
            FROM purchase_identities i JOIN cards c ON c.profile=i.profile AND c.purchase=i.purchase AND c.revision=(
              SELECT max(n.revision) FROM cards n WHERE n.profile=i.profile AND n.purchase=i.purchase)
            WHERE i.source_key=source.source_key ORDER BY i.profile!='local',i.profile LIMIT 1)),
           'links',json((SELECT json_group_array(json_object('task',l.task,'project',l.project,'id',l.purchase))
-             FROM purchase_locations l WHERE l.source_key=source.source_key)),
-          'excluded_projects',json((SELECT json_group_array(project) FROM purchase_boards b
-            WHERE b.source_key=source.source_key AND b.excluded=1)),
-          'in_research',NOT EXISTS(SELECT 1 FROM feed_exclusions e WHERE source.source_key='estore:' || e.purchase)
-              AND EXISTS(SELECT 1 FROM purchase_identities i JOIN research r USING(profile,purchase)
+             FROM purchase_locations l WHERE l.source_key=source.source_key AND NOT EXISTS(SELECT 1 FROM archived_tasks a WHERE a.task=l.task AND a.project=l.project) AND source.source_key NOT IN (SELECT source_key FROM closed_sources))),
+          'archived_projects',json((SELECT json_group_array(l.project) FROM purchase_locations l JOIN archived_tasks a ON a.task=l.task AND a.project=l.project WHERE l.source_key=source.source_key)),
+          'excluded_projects',json((SELECT json_group_array(project) FROM (
+            SELECT b.project FROM purchase_boards b WHERE b.source_key=source.source_key AND b.excluded=1
+            UNION SELECT l.project FROM purchase_locations l JOIN archived_tasks a ON a.task=l.task AND a.project=l.project WHERE l.source_key=source.source_key))),
+          'in_research',source.source_key NOT IN (SELECT source_key FROM closed_sources) AND EXISTS(SELECT 1 FROM purchase_identities i JOIN research r USING(profile,purchase)
             WHERE i.source_key=source.source_key AND NOT EXISTS (
               SELECT 1 FROM research_transfers t WHERE t.source_key=i.source_key)),
           'physical_links', json((SELECT json_group_array(json(entry)) FROM (
@@ -92,11 +95,17 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
         if !group["purchase"]["stage"]
             .as_str()
             .is_some_and(research_stage)
-        {
+            && !db.query_row("SELECT EXISTS(SELECT 1 FROM tender_states WHERE source_key=?1 AND state IN ('approved','submitted','won','executing'))",[group["source_key"].as_str()],|r|r.get::<_,bool>(0))? {
             group["in_research"] = json!(0);
         }
+        let card = &mut group["purchase"];
+        if card["plan"].is_object() {
+            super::workflow::decorate(db, card)?;
+            card.as_object_mut().unwrap().remove("profile");
+        }
     }
-    Ok(json!({"items":items}))
+    let archived_tasks=db.prepare("SELECT a.task FROM archived_tasks a WHERE NOT EXISTS(SELECT 1 FROM kanzo_links k WHERE k.task=a.task AND k.project!=a.project)")?.query_map([],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"items":items,"archived_tasks":archived_tasks}))
 }
 
 pub fn membership(db: &Connection, op: &str, data: Value) -> Result<Value> {
@@ -105,6 +114,7 @@ pub fn membership(db: &Connection, op: &str, data: Value) -> Result<Value> {
         .filter(|value| valid_key(value) && *value != "zakupki")
         .ok_or_else(|| bad("Выберите дополнительную доску"))?;
     if op == "purchase_board_clear" {
+        db.execute("DELETE FROM archived_tasks WHERE project=?1", [project])?;
         db.execute("DELETE FROM purchase_boards WHERE project=?1", [project])?;
         return Ok(json!({"ok":true}));
     }
@@ -124,6 +134,14 @@ pub fn membership(db: &Connection, op: &str, data: Value) -> Result<Value> {
             Fault::Missing
         );
         ensure!(data["automatic"] != true, bad("Выберите доску явно"));
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM archived_tasks WHERE task=?1 AND project=?2)",
+                params![task, project],
+                |row| row.get::<_, bool>(0)
+            )?,
+            bad("Верните карточку из архива этой доски")
+        );
         tx.execute(
             "INSERT INTO purchase_boards(source_key,project) VALUES(?1,?2)
                 ON CONFLICT(source_key,project) DO UPDATE SET excluded=0",

@@ -76,7 +76,7 @@
 
   const translateControls = () => {
     for (const option of document.querySelectorAll("#p-status option,#bulk-status option")) {
-      const label = locale.tr(option.value || option.textContent.trim());
+      const label = option.dataset.boardTitle || locale.tr(option.value || option.textContent.trim());
       if (option.textContent !== label) option.textContent = label;
     }
     const count = document.getElementById("bulk-count");

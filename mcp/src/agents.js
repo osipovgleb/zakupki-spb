@@ -213,7 +213,18 @@ function installAgents({call,dialog,body,open,msg}){
       if(inline)failure.textContent='';else msg('');
       clearTimeout(timer);serial++;
       try{
-        const result=await invoke(op,{thread,prompt:input.value.trim(),...(op==='send'?{...access?.values(),researchId:session.researchId}:{})});
+        const record=brief.tenderFor?.(session.task);
+        const researchId=session.researchId||record?.id;
+        const decision=op==='send'&&researchId&&decisionCommand(input.value);
+        if(decision){
+          const r=await call('research_get',{id:researchId});
+          if(record&&record.revision!==r.revision)throw new Error('Расчёт обновился. Сначала проверьте карточку тендера.');
+          if(!r.links.some(link=>link.task===session.task))throw new Error('Откройте чат нужного тендера');
+          await brief.decide(r,decision,input.value.trim());
+          input.value='';chatDrafts.delete(thread);
+          return;
+        }
+        const result=await invoke(op,{thread,prompt:input.value.trim(),...(op==='send'?{...access?.values(),researchId}:{})});
         if(!result.cancelled){
           if(op==='send'||input.value.trim()==='/compact'){input.value='';if(inline)chatDrafts.delete(thread);}
           if(access&&op!=='stop')access.full.checked=false;
@@ -371,7 +382,7 @@ function installAgents({call,dialog,body,open,msg}){
         const request=input.value.trim();
         busy=true;sync();msg('');
         try{
-          const launch=schedule?plan.values():{full:false,researchId:options.record?.id};
+          const launch=schedule?plan.values():{full:false,researchId:options.record?.id,finishResearch:!!options.research,finishPackage:options.record?.workflow==='approved'};
           const data=await configuredRequest(await read(snapshot),{task,item,request,plan:options.plan},invoke);
           if(!current(pane))return;
           const reply=await invoke(schedule?'schedule_save':'start',{...data,...launch});
@@ -414,7 +425,16 @@ function installAgents({call,dialog,body,open,msg}){
   brief.conversation=openConversation;
   brief.installTaskChat=installTaskChat;
   brief.available=available;
-  brief.startResearch=record=>startTenderResearch(record,{available,read,invoke:native?invoke:null,started});
+  brief.startResearch=async record=>{
+    try{
+      return await startTenderResearch(record,{available,read,invoke:native?invoke:null,started});
+    }catch(e){
+      if(native&&record.created&&record.phase==='queued'){
+        await invoke('tender_start_error',{id:record.id,revision:record.revision,error:error(e).slice(0,1000)}).catch(()=>{});
+      }
+      throw e;
+    }
+  };
   brief.describe=describe;
   brief.edit=agent=>edit(agent||newAgent(),directory);
   brief.schedules=native?schedules:null;

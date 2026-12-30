@@ -100,11 +100,12 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     if(kind==='contracts')return [item.filename||item.title,[item.filename&&item.title,ref,item.summary].filter(Boolean).join(' · '),
       item.kind&&item.kind!=='other'?docs.kinds[item.kind]:stages[item.stage]];
     return [item.title,[item.id&&!item.id.startsWith('manual-')?ref:'',item.price_kopecks!=null?money(item.price_kopecks):'',
-      item.delivery_date&&'Доставка '+item.delivery_date.split('-').reverse().join('.'),item.decision||item.summary].filter(Boolean).join(' · '),stages[item.stage]];
+      item.delivery_date&&'Доставка '+item.delivery_date.split('-').reverse().join('.'),item.plan?.tender&&'Тендер № '+item.plan.tender,item.decision||item.summary].filter(Boolean).join(' · '),item.plan?orderStates[item.plan.status]:stages[item.stage]];
   }
   function resultRow(kind,item,onclick){
     const [name,detail,meta]=summaryFor(kind,item);
-    return catalogResult(art(kind),name,detail,meta,onclick);
+    const node=catalogResult(art(kind),name,detail,meta,onclick);
+    return kind==='purchases'&&onclick?draggablePurchase(node,{id:item.id}):node;
   }
   async function list(offset=0){
     if(!active)return;
@@ -132,7 +133,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   const groups={purchases:sections.purchases,...sections};
   const scopes={all:'Все',tasks:'Задачи',...groups};
   const tabs=el('div',{class:'entity-tabs',role:'group','aria-label':'Где искать'});
-  let scope='all';
+  let scope='all',tenderSearch=async()=>[];
   const chooseScope=k=>{
     scope=k;
     for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));
@@ -149,6 +150,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   new MutationObserver(()=>{if(searchDialog.hidden){++searchRequest;chooseScope('all');}}).observe(searchDialog,{attributes:true,attributeFilter:['hidden']});
   search.addEventListener('input',()=>{searchRequest++;results=[];});
   pick=item=>{
+    if(item.openLinked){closeSearch();return item.openLinked();}
     if(!item.entity){leave();return normalPick(item);}
     if(item.more&&item.entity==='purchases'){
       chooseScope('purchases');search.focus();
@@ -162,9 +164,10 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     if(searchDialog.hidden)return;
     const request=++searchRequest,query=search.value.trim(),kind=scope;
     if(!offset)results=[];
-    const [local,tasks]=await Promise.allSettled([
+    const [local,tasks,linked]=await Promise.allSettled([
       kind==='tasks'?{}:call('workspace_search',{query,kind,offset,unique_purchases:true}),
-      kind==='all'||kind==='tasks'?api('GET','/search?q='+encodeURIComponent(query)):[]
+      kind==='all'||kind==='tasks'?api('GET','/search?q='+encodeURIComponent(query)):[],
+      query&&(kind==='all'||kind==='tasks')?tenderSearch(query,kind):[]
     ]);
     if(request!==searchRequest||searchDialog.hidden)return;
     if(offset&&local.status==='rejected'){
@@ -184,10 +187,21 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
       found.append(row);
     }
     const label=s=>found.append(el('div',{class:'label'},s));
-    const shownPurchaseTasks=new Set();
+    const shownPurchaseTasks=new Set(),shownIds=new Set();
+    for(const row of linked.value||[]){
+      if(!shownIds.has(row.root))label('Тендер № '+row.root);
+      shownIds.add(row.root);
+      if(row.task)shownPurchaseTasks.add(row.task);
+      if(row.purchase)shownIds.add(row.purchase);
+      append({openLinked:row.open},catalogResult(icon(row.icon),row.title,row.detail,row.status));
+    }
     for(const [group,name] of Object.entries(groups)){
       const page=local.value?.[group];
       if(!page?.items.length)continue;
+      if(group==='purchases'){
+        page.items=page.items.filter(x=>!shownIds.has(x.id));
+        if(!page.items.length&&page.next_offset==null)continue;
+      }
       if(!offset)label(name);
       const limit=kind==='all'?4:kind==='purchases'?page.items.length:30;
       for(const row of page.items.slice(0,limit)){
@@ -209,7 +223,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
           el('span',{class:'meta'},key(task),tr(task.status))));
       }
     }
-    if(local.status==='rejected'||tasks.status==='rejected')found.append(el('div',{class:'note'},'Часть данных недоступна. Повторите поиск.'));
+    if([local,tasks,linked].some(r=>r.status==='rejected'))found.append(el('div',{class:'note'},'Часть данных недоступна. Повторите поиск.'));
     else if(!results.length)found.append(el('div',{class:'note'},query?'Совпадений нет':'Пока нет записей'));
     if(query)highlight('search',found,wordsOf(query));
   };
@@ -244,17 +258,23 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     return n==null?'':Math.floor(n/100)+','+String(n%100).padStart(2,'0');
   }
   async function edit(record=null,{standalone=false,onSaved}={}){
-    const tender=record?.isTender;
-    const pane=view(record?(tender?'Изменить тендер':'Закупка'):'Новая закупка');
+    const pane=view(record?(record.isTender?'Изменить тендер':'Закупка'):'Новая закупка');
     try{
       const history=record?await call('card_history',keyOf(record)):null;
       if(!current(pane))return;
       const card=history?.items[0]||{revision:0,stage:standalone?'planned':'inbox'};
       if(record&&!card.id)throw new Error('Закупка не найдена');
+      if(card.plan)return openPurchase(card);
       const result=card.result||{};
       const stage=el('select',{class:'field',name:'stage'});
       for(const [key,label] of Object.entries(stages))stage.add(new Option(label,key));
       stage.value=card.stage;
+      const tender=record&&(record.isTender||(await call('research_board')).items.some(r=>r.id===card.id));
+      if(!current(pane))return;
+      if(tender){
+        $('#purchase-heading').textContent='Изменить тендер';
+        stage.replaceChildren(new Option(stages[card.stage],card.stage));
+      }
       const manual=standalone||card.id?.startsWith('manual-');
       const url=input('url',card.url,{type:'url',required:!manual,placeholder:'Ссылка на товар или закупку'});
       const id=input('id',card.id||(standalone?'manual-'+crypto.randomUUID():''),{maxlength:80,readonly:!!record,placeholder:'Номер или короткий код'});
@@ -541,6 +561,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     else if(Object.hasOwn(sections,section))browse(section);
   }
   return {browse,leave,edit,files,list,choosePurchase,addDocument,stageTitle:stage=>stages[stage],
+    setTenderSearch:handler=>{tenderSearch=handler;},
     setPurchaseSaved:handler=>{purchaseSaved=handler;},
     setPurchaseOpener:handler=>{openPurchase=handler;},setPurchasesBoardOpener:handler=>{openPurchasesBoard=handler;}};
 }

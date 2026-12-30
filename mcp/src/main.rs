@@ -59,6 +59,18 @@ impl Gateway {
 
     async fn dispatch(&self, op: &str, args: Value) -> Result<Value> {
         let (operation, params) = match op {
+            "research_decline" => {
+                let decline: workflow::Decline = serde_json::from_value(args)?;
+                return self.post(STORE,"tender_decide",json!({"id":decline.id,"revision":decline.revision,"action":"unviable","reason":decline.reason})).await;
+            }
+            "tender_item" => {
+                let mut item = self.post(STORE, op, args).await?;
+                match self.publish(json!({"id":item["id"]})).await {
+                    Ok(link) => item["task"] = link["task"].clone(),
+                    Err(e) => item["kanzo_warning"] = json!(e.to_string()),
+                }
+                return Ok(item);
+            }
             "research_enqueue" => return Box::pin(radar::command(self, op, args)).await,
             "detail_cached" => return registry::cached(self, args).await,
             "research_get" | "research_update" | "project_link" => {

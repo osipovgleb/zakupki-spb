@@ -102,7 +102,15 @@ async fn command(
         | "board_field_values_save" => g.post(STORE, &op, v).await,
         "research_started" if common::runtime::DESKTOP => crate::radar::started(&g, v).await,
         "settings" => g.settings().await,
-        "pick" | "detail_cached" => g.dispatch(&op, v).await,
+        "archive_list" => g.post(STORE, &op, v).await,
+        "archive_note" | "archive_task" | "tender_decide" | "order_status"
+            if !common::runtime::DESKTOP =>
+        {
+            g.post(STORE, &op, v).await
+        }
+        "tender_item" | "personal_task" | "bid_package" | "pick" | "detail_cached" => {
+            g.dispatch(&op, v).await
+        }
         "detail_refresh" => crate::registry::refresh(&g, v).await,
         "registry_progress" | "registry_columns" => g.post(STORE, &op, v).await,
         "notes_board" | "note_save" | "note_move" | "note_delete" if !common::runtime::DESKTOP => {
@@ -144,6 +152,12 @@ pub(super) fn public_result(op: &str, value: &mut Value) {
             | "research_board"
             | "research_get"
             | "research_enqueue"
+            | "tender_item"
+            | "personal_task"
+            | "research_decline"
+            | "bid_package"
+            | "order_status"
+            | "tender_decide"
             | "research_started"
             | "research_update"
             | "research_reply"
@@ -244,11 +258,15 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
             .into_iter()
             .flatten()
             .any(|group| {
-                group["links"].as_array().into_iter().flatten().any(|link| {
-                    link["task"]
-                        .as_i64()
-                        .is_some_and(|id| affected.contains(&id))
-                })
+                group["physical_links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|link| {
+                        link["task"]
+                            .as_i64()
+                            .is_some_and(|id| affected.contains(&id))
+                    })
             })
         {
             return workspace_error(

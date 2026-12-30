@@ -12,6 +12,7 @@ mod schedules;
 mod sqlite;
 mod team;
 mod tenders;
+mod workflow;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
@@ -173,6 +174,14 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
             | "research_enqueue"
             | "research_reply"
             | "research_link"
+            | "tender_decide"
+            | "tender_start_error"
+            | "tender_item"
+            | "order_status"
+            | "personal_task"
+            | "similar_chats"
+            | "knowledge_append"
+            | "bid_package"
             | "purchase_board_add"
     ) || matches!(
         op,
@@ -207,6 +216,9 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
         "knowledge_get"
         | "knowledge_save"
         | "notes_search"
+        | "archive_list"
+        | "archive_task"
+        | "archive_note"
         | "notes_board"
         | "note_save"
         | "note_move"
@@ -226,7 +238,9 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
             return repo.feed(op, body);
         }
         "research_get" | "research_board" | "research_update" | "research_enqueue"
-        | "research_reply" | "research_link" => {
+        | "research_reply" | "research_link" | "tender_decide" | "tender_item" | "order_status"
+        | "personal_task" | "similar_chats" | "knowledge_append" | "bid_package"
+        | "tender_followups" | "tender_start_error" => {
             return repo.research(op, body);
         }
         "workspace_search" => {

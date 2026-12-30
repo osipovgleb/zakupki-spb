@@ -1,0 +1,488 @@
+use super::*;
+fn study(db: &mut sqlite::Sqlite, id: &str) -> Value {
+    let mut c = card();
+    c["id"] = json!(id);
+    c["url"] = json!(format!(
+        "https://estore.gz-spb.ru/electronicshop/procedure/form/view/{id}/"
+    ));
+    handle(db, "card_save", c).unwrap();
+    handle(db, "research_enqueue", json!({"profile":"office","id":id})).unwrap()
+}
+fn get(db: &mut sqlite::Sqlite) -> Value {
+    handle(db, "research_get", json!({"profile":"office","id":"123"})).unwrap()
+}
+fn line() -> Value {
+    json!({"profile":"office","id":"123","line":"a4","revision":0,"title":"Бумага","unit":"кг","quantity":"1.25","unit_kopecks":2000})
+}
+fn decide(db: &mut sqlite::Sqlite, action: &str) -> anyhow::Result<Value> {
+    let r = get(db);
+    handle(
+        db,
+        "tender_decide",
+        json!({"profile":"office","id":"123","revision":r["revision"],"action":action,"reason":"Проверено"}),
+    )
+}
+
+#[test]
+fn workflow_owner_approval_cost_changes_and_order_gate() {
+    let mut db = db();
+    study(&mut db, "123");
+    let saved = handle(&mut db, "tender_item", line()).unwrap();
+    assert_eq!(saved["price_kopecks"], 2500);
+    assert!(handle(&mut db, "tender_item", line()).is_err());
+    assert_eq!(
+        get(&mut db)["related_purchases"].as_array().unwrap().len(),
+        1
+    );
+    assert!(decide(&mut db, "approved").is_err());
+    let mut update = json!({"profile":"office","id":"123","revision":get(&mut db)["revision"],"phase":"ready","note":"Смета","estimate":{"total":1,"priced":1,"bid_kopecks":6000,"cost_kopecks":3000,"overhead_included":true}});
+    let r = handle(&mut db, "research_update", update.clone()).unwrap();
+    assert_eq!(r["forecast"]["roi"], 100.0);
+    let mut edit = line();
+    edit["revision"] = json!(1);
+    edit["unit_kopecks"] = json!(4400);
+    handle(&mut db, "tender_item", edit.clone()).unwrap();
+    let revised = get(&mut db);
+    assert_eq!(revised["forecast"]["profit_kopecks"], 0);
+    assert!(
+        handle(
+            &mut db,
+            "tender_decide",
+            json!({"profile":"office","id":"123","revision":r["revision"],"action":"approved"})
+        )
+        .is_err()
+    );
+    let mut fake = card();
+    fake["revision"] = json!(1);
+    fake["stage"] = json!("won");
+    assert!(handle(&mut db, "card_save", fake).is_err());
+    let mut order = json!({"profile":"office","id":"123","related":saved["id"],"revision":2,"status":"ordered"});
+    assert!(handle(&mut db, "order_status", order.clone()).is_err());
+    decide(&mut db, "approved").unwrap();
+    assert!(handle(&mut db, "order_status", order.clone()).is_err());
+    assert!(decide(&mut db, "won").is_err());
+    decide(&mut db, "submitted").unwrap();
+    decide(&mut db, "won").unwrap();
+    handle(&mut db, "order_status", order.clone()).unwrap();
+    order["revision"] = json!(3);
+    order["status"] = json!("received");
+    handle(&mut db, "order_status", order).unwrap();
+    assert_eq!(
+        get(&mut db)["related_purchases"][0]["plan"]["status"],
+        "received"
+    );
+    update["revision"] = get(&mut db)["revision"].clone();
+    assert!(handle(&mut db, "research_update", update).is_err());
+}
+
+#[test]
+fn workflow_archive_cancels_only_exclusive_work_and_blocks_late_writes() {
+    let mut db = db();
+    study(&mut db, "123");
+    study(&mut db, "456");
+    let saved = handle(&mut db, "tender_item", line()).unwrap();
+    let task = json!({"profile":"office","id":"123","key":"check","text":"Уточнить цену","priority":"high","blocking":true});
+    let first = handle(&mut db, "personal_task", task.clone()).unwrap();
+    assert_eq!(
+        handle(&mut db, "personal_task", task.clone()).unwrap()["note"],
+        first["note"]
+    );
+    handle(&mut db,"note_save",json!({"revision":0,"text":"Общая задача","state":"inbox","purchases":[{"id":"123","profile":"office"},{"id":"456","profile":"office"}]})).unwrap();
+    decide(&mut db, "rejected").unwrap();
+    let r = get(&mut db);
+    assert_eq!(r["archived"], true);
+    assert_eq!(r["related_purchases"][0]["plan"]["status"], "cancelled");
+    assert_eq!(
+        handle(&mut db, "notes_board", json!({})).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        handle(
+            &mut db,
+            "workspace_search",
+            json!({"kind":"purchases","on_purchases_board":true})
+        )
+        .unwrap()["purchases"]["items"],
+        json!([])
+    );
+    assert!(handle(&mut db, "personal_task", task).is_err());
+    assert!(
+        handle(
+            &mut db,
+            "research_enqueue",
+            json!({"profile":"office","id":"123"})
+        )
+        .is_err()
+    );
+    assert!(handle(&mut db,"research_update",json!({"profile":"office","id":"123","revision":r["revision"],"phase":"pricing","note":"Поздний ответ","next_action":"Проверить"})).is_err());
+    decide(&mut db, "restore").unwrap();
+    assert_eq!(get(&mut db)["related_purchases"][0]["id"], saved["id"]);
+    assert_eq!(
+        handle(&mut db, "notes_board", json!({})).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn independently_archived_work_survives_parent_restore() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    handle(
+        &mut db,
+        "purchase_board_add",
+        json!({"profile":"office","id":"123","project":"pens"}),
+    )
+    .unwrap();
+    let mut plan = line();
+    plan["title"] = json!("Картридж");
+    let saved = handle(&mut db, "tender_item", plan).unwrap();
+    handle(
+        &mut db,
+        "link",
+        json!({"task":9,"profile":"office","id":saved["id"]}),
+    )
+    .unwrap();
+    for q in ["№123", "Бумага"] {
+        let hits = handle(
+            &mut db,
+            "workspace_search",
+            json!({"kind":"purchases","query":q,"on_purchases_board":true}),
+        )
+        .unwrap();
+        assert_eq!(hits["purchases"]["items"][0]["id"], saved["id"]);
+    }
+    let n=handle(&mut db,"personal_task",json!({"profile":"office","id":"123","key":"check","text":"Получить ответ","blocking":true})).unwrap();
+    assert_eq!(get(&mut db)["waiting"], true);
+    handle(
+        &mut db,
+        "archive_note",
+        json!({"note":n["note"],"revision":1,"archived":true}),
+    )
+    .unwrap();
+    for (task, board) in [(9, "zakupki"), (8, "pens")] {
+        handle(
+            &mut db,
+            "archive_task",
+            json!({"task":task,"project":board,"title":"Задача","archived":true}),
+        )
+        .unwrap();
+    }
+    for step in ["before", "archived", "restore"] {
+        if step != "before" {
+            decide(&mut db, step).unwrap();
+        }
+        let r = get(&mut db);
+        assert_eq!(r["archived"], step == "archived");
+        assert_eq!(r["waiting"], false);
+        assert_eq!(r["personal_tasks"][0]["archived"], 1);
+        assert_eq!(r["placements"][0]["archived"], 1);
+        assert_eq!(r["related_purchases"][0]["archived"], true);
+        assert_eq!(r["related_purchases"][0]["price_kopecks"], 2500);
+        assert_eq!(
+            handle(&mut db, "archive_list", json!({})).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    assert_eq!(get(&mut db)["links"][0]["task"], 8);
+    handle(
+        &mut db,
+        "archive_task",
+        json!({"task":9,"project":"zakupki","archived":false}),
+    )
+    .unwrap();
+    assert_eq!(get(&mut db)["related_purchases"][0]["archived"], false);
+}
+#[test]
+fn only_last_blocking_answer_wakes_a_study_once() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    let mut ids = vec![];
+    for key in ["one", "two"] {
+        let n = handle(
+            &mut db,
+            "personal_task",
+            json!({"profile":"office","id":"123","key":key,"text":"Уточнить срок","blocking":true}),
+        )
+        .unwrap();
+        ids.push(n["note"].clone());
+    }
+    for (i, id) in ids.into_iter().enumerate() {
+        handle(
+            &mut db,
+            "note_move",
+            json!({"items":[{"note":id,"revision":1}],"state":"done"}),
+        )
+        .unwrap();
+        let jobs = handle(&mut db, "tender_followups", json!({})).unwrap();
+        assert_eq!(jobs["items"].as_array().unwrap().len(), i);
+        if i == 1 {
+            assert_eq!(jobs["items"][0]["task"], 8);
+            handle(
+                &mut db,
+                "tender_followups",
+                json!({"serial":jobs["items"][0]["serial"]}),
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(
+        handle(&mut db, "tender_followups", json!({})).unwrap()["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn owner_approval_schedules_a_package_and_keeps_the_same_task_after_transfer() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    handle(&mut db, "tender_item", line()).unwrap();
+    let request = json!({"profile":"office","id":"123","revision":2,"phase":"ready","note":"Смета","estimate":{"total":1,"priced":1,"bid_kopecks":6000,"cost_kopecks":3000,"overhead_included":true}});
+    handle(&mut db, "research_update", request).unwrap();
+    let mut pack = json!({"profile":"office","id":"123","revision":3,"draft":"Черновик оферты","documents":[]});
+    assert!(handle(&mut db, "bid_package", pack.clone()).is_err());
+    let approved = decide(&mut db, "approved").unwrap();
+    assert_eq!(
+        handle(&mut db, "tender_followups", json!({})).unwrap()["items"][0]["reason"],
+        "package"
+    );
+    assert_eq!(
+        approved["related_purchases"][0]["plan"]["status"],
+        "waiting"
+    );
+    let board = handle(
+        &mut db,
+        "workspace_search",
+        json!({"kind":"purchases","on_purchases_board":true}),
+    )
+    .unwrap();
+    assert_eq!(board["purchases"]["items"].as_array().unwrap().len(), 1);
+    pack["revision"] = approved["revision"].clone();
+    handle(&mut db, "bid_package", pack).unwrap();
+    handle(
+        &mut db,
+        "purchase_board_add",
+        json!({"profile":"office","id":"123","project":"pens","move_from_research":true}),
+    )
+    .unwrap();
+    let transferred = get(&mut db);
+    assert_eq!(transferred["events"][0]["kind"], "transfer");
+    assert_eq!(transferred["events"][0]["detail"], "pens");
+    assert_eq!(transferred["destination"], "pens");
+    assert_eq!(transferred["placements"][0]["task"], 8);
+    assert_eq!(transferred["package"]["draft"], "Черновик оферты");
+    let recheck = decide(&mut db, "revisit").unwrap();
+    assert!(recheck["destination"].is_null());
+    assert!(recheck["package"].is_null());
+    assert_eq!(recheck["phase"], "checking");
+}
+#[test]
+fn experience_is_appended_once_and_only_related_chats_are_considered() {
+    let mut db = db();
+    study(&mut db, "123");
+    study(&mut db, "456");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"456"}),
+    )
+    .unwrap();
+    handle(&mut db,"chat",json!({"action":"start","task":8,"agent":"Главный","revision":1,"model":"test","thread":"paper","message":"Бумага поставляется пачками"})).unwrap();
+    let q = json!({"profile":"office","id":"123","query":"бумага"});
+    let matches = handle(&mut db, "similar_chats", q).unwrap();
+    assert_eq!(matches["items"][0]["id"], "456");
+    assert!(
+        handle(
+            &mut db,
+            "similar_chats",
+            json!({"profile":"office","id":"123","query":"ремонт"})
+        )
+        .is_err()
+    );
+    let entry = json!({"profile":"office","id":"123","topic":"paper","title":"Бумага","text":"Проверять размер пачки"});
+    for _ in 0..2 {
+        handle(&mut db, "knowledge_append", entry.clone()).unwrap();
+    }
+    let data = handle(&mut db, "knowledge_get", json!({"code":"experience-paper"})).unwrap();
+    assert_eq!(data.to_string().matches("размер пачки").count(), 1);
+}
+
+#[test]
+fn legacy_skip_is_visible_in_archives_until_owner_reopens_it() {
+    let mut db = db();
+    let mut c = card();
+    c["stage"] = json!("skipped");
+    c["url"] = json!("https://estore.gz-spb.ru/electronicshop/procedure/form/view/867993/");
+    handle(&mut db, "card_save", c).unwrap();
+    handle(
+        &mut db,
+        "research_enqueue",
+        json!({"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    assert_eq!(get(&mut db)["archived"], true);
+    assert_eq!(get(&mut db)["workflow"], "rejected");
+    assert_eq!(
+        handle(&mut db, "feed_read", json!({})).unwrap()["excluded"][0]["id"],
+        "867993"
+    );
+    let r = decide(&mut db, "restore").unwrap();
+    assert_eq!(r["archived"], false);
+    assert_eq!(r["workflow"], "research");
+    assert_eq!(
+        handle(&mut db, "feed_read", json!({})).unwrap()["excluded_count"],
+        0
+    );
+}
+
+#[test]
+fn dragging_a_study_keeps_the_contract_and_restores_its_children() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(&mut db, "tender_item", line()).unwrap();
+    let n = handle(
+        &mut db,
+        "personal_task",
+        json!({"profile":"office","id":"123","key":"check","text":"Уточнить детали"}),
+    )
+    .unwrap();
+    let move_to = |db: &mut sqlite::Sqlite, column: &str| {
+        let r = get(db);
+        handle(
+            db,
+            "tender_decide",
+            json!({"profile":"office","id":"123","revision":r["revision"],"action":"move","column":column}),
+        )
+    };
+    let start = get(&mut db);
+    for col in ["doing", "review", "transferred", "done", "todo"] {
+        let r = move_to(&mut db, col).unwrap();
+        assert_eq!(r["column"], col);
+        assert_eq!(r["revision"], start["revision"]);
+        assert_eq!(r["purchase_stage"], start["purchase_stage"]);
+    }
+    assert!(move_to(&mut db, "approved").is_err());
+    let archived = decide(&mut db, "archived").unwrap();
+    assert_eq!(archived["archived"], true);
+    let note_move = json!({"items":[{"note":n["note"],"revision":1}],"state":"later"});
+    assert!(handle(&mut db, "note_move", note_move.clone()).is_err());
+    let r = move_to(&mut db, "doing").unwrap();
+    assert_eq!(r["column"], "doing");
+    assert_eq!(r["archived"], false);
+    assert_eq!(r["related_purchases"][0]["archived"], false);
+    assert_eq!(r["personal_tasks"][0]["archived"], 0);
+    handle(
+        &mut db,
+        "archive_note",
+        json!({"note":n["note"],"revision":1,"archived":true}),
+    )
+    .unwrap();
+    let mut note_move = note_move;
+    note_move["items"][0]["revision"] = json!(2);
+    handle(&mut db, "note_move", note_move).unwrap();
+    assert_eq!(get(&mut db)["personal_tasks"][0]["archived"], 0);
+    let updated=handle(&mut db,"research_update",json!({"profile":"office","id":"123","revision":r["revision"],"phase":"checking","note":"Проверены сроки","next_action":"Уточнить цену"})).unwrap();
+    assert!(updated["column"].is_null());
+    assert!(get(&mut db)["column"].is_null());
+}
+
+#[test]
+fn trace_keeps_the_question_answer_and_failed_restart_with_the_study() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    let question = json!({"profile":"office","id":"123","key":"clarify","text":"Уточнить срок","blocking":true});
+    let n = handle(&mut db, "personal_task", question.clone()).unwrap();
+    handle(&mut db, "personal_task", question).unwrap();
+    assert_eq!(get(&mut db)["events"].as_array().unwrap().len(), 1);
+    handle(
+        &mut db,
+        "note_move",
+        json!({"items":[{"note":n["note"],"revision":1}],"state":"done"}),
+    )
+    .unwrap();
+    assert_eq!(get(&mut db)["followup"], "answer");
+    let job = handle(&mut db, "tender_followups", json!({})).unwrap();
+    handle(
+        &mut db,
+        "tender_followups",
+        json!({"serial":job["items"][0]["serial"],"error":"Нет агента"}),
+    )
+    .unwrap();
+    let r = get(&mut db);
+    assert_eq!(r["last_event"], r["events"][0]["seq"]);
+    assert_eq!(r["events"][0]["detail"], "Нет агента");
+    assert_eq!(r["events"][1]["kind"], "answer");
+    assert_eq!(r["events"][2]["kind"], "question");
+    assert_eq!(r["events"][2]["note"], n["note"]);
+    assert_eq!(r["events"][2]["revision"], 1);
+    assert_eq!(r["followup_error"], "Нет агента");
+    assert!(r["followup"].is_null());
+    study(&mut db, "124");
+    let other = handle(
+        &mut db,
+        "research_get",
+        json!({"profile":"office","id":"124"}),
+    )
+    .unwrap();
+    assert_eq!(other["events"], json!([]));
+}
+
+#[test]
+fn initial_start_error_is_visible_until_the_agent_retries() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    let failed =
+        json!({"profile":"office","id":"123","revision":1,"error":"Выберите главного агента"});
+    for _ in 0..2 {
+        handle(&mut db, "tender_start_error", failed.clone()).unwrap();
+    }
+    assert_eq!(get(&mut db)["followup_error"], failed["error"]);
+    assert_eq!(get(&mut db)["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        handle(&mut db, "tender_followups", json!({})).unwrap()["items"],
+        json!([])
+    );
+    handle(&mut db,"chat",json!({"action":"start","thread":"retry","task":8,"agent":"Главный","revision":1,"model":"test","message":"Проверить"})).unwrap();
+    let r = get(&mut db);
+    assert!(r["followup_error"].is_null());
+    assert_eq!(r["events"][0]["kind"], "working");
+    assert_eq!(r["events"][1]["kind"], "error");
+}

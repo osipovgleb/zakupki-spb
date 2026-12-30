@@ -16,6 +16,8 @@ fn registry_id(row: &Value) -> &str {
 
 pub(super) struct Assignment {
     pub id: String,
+    pub finish_check: bool,
+    pub package_check: bool,
     revision: u64,
     agents: Vec<Value>,
 }
@@ -27,7 +29,8 @@ impl Assignment {
         };
         let journal = post("research_get", json!({"id":id}))?;
         ensure!(
-            chat["task"].is_i64()
+            journal["archived"] != true
+                && chat["task"].is_i64()
                 && journal["links"]
                     .as_array()
                     .is_some_and(|links| links.iter().any(|l| l["task"] == chat["task"])),
@@ -48,6 +51,8 @@ impl Assignment {
         agents.retain(|a| a["main"] != true);
         Ok(Some(Self {
             id: id.to_owned(),
+            finish_check: data["finishResearch"] == true,
+            package_check: data["finishPackage"] == true,
             revision: journal["revision"]
                 .as_u64()
                 .context("Нет версии исследования")?,
@@ -67,7 +72,10 @@ impl Assignment {
     }
 
     fn specialist(&self, row: &Value) -> Option<&Value> {
-        if row["id"] != self.id
+        if row["archived"] == true
+            || row["waiting"] == true
+            || row["workflow"].as_str().is_some_and(|s| s != "research")
+            || row["id"] != self.id
             || row["revision"].as_u64()? <= self.revision
             || !row["comment"].is_null()
             || !matches!(row["phase"].as_str()?, "pricing" | "checking" | "specs")
@@ -206,6 +214,8 @@ mod tests {
     fn only_a_fresh_step_can_hand_off_to_an_existing_specialist() {
         let job = Assignment {
             id: "12".into(),
+            finish_check: true,
+            package_check: false,
             revision: 2,
             agents: vec![json!({"name":"Закупщик"}), json!({"name":"Логист"})],
         };

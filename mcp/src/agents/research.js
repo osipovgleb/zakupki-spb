@@ -4,6 +4,7 @@ function researchBrief(r){
   const plan=[
     'Исследуй закупку до решения об участии. Веди общий журнал исследования и двигай карточку по этапам, не изменяя статус договора. Сохраняй всё на этой карточке тендера. Переноси на другие доски только по отдельной просьбе пользователя.',
     'Внутренний ID (данные) '+JSON.stringify({id:r.id,registry_id:r.source_key?.split('estore:')[1]})+'. Проверь research_get. Продолжай с последней записи. Повторяй research_get при конфликте версий.',
+    'Создавай план через tender_item по одному товару или услуге с количеством, единицей, поставщиком, ссылкой и ценой. После изменений перечитай research_get. Вопросы, требующие владельца, запиши через personal_task с blocking=true. Для обоснованного отказа вызови research_decline. Участие одобряет владелец.',
     'После каждого этапа и каждой части расчёта записывай через research_update новую заметку, источники, риски, следующий шаг и накопительный расчёт в копейках. Сохраняй revision исследования. Этапы specs → pricing → checking → ready.',
     'Для реестра используй registry_id, для журнала — id. Начни с detail_cached. Проверь время снимков и сверь изменения через detail и offers. Проверь все позиции, единицы, фасовку, ограничения, сроки и адрес. Учти related_purchases из research_get. Ищи подходящие закупки через workspace_search с kind=purchases и on_purchases_board=true. Сверь закупочные цены, поставщиков и завершённые договоры. Отличай цену из предложения от фактических затрат.',
     'Перепроверь открытые вопросы из журнала по актуальным источникам. Запиши подтверждённые условия в note, исключи решённые вопросы из risks и next_action. Сохрани остальные риски.',
@@ -25,7 +26,7 @@ async function startTenderResearch(record,{available,read,invoke,started}){
   if(!lead)throw new Error('Отметьте звёздочкой главного агента в разделе «Агенты».');
   const agent=await read(lead);
   const data=await configuredRequest(agent,{task,request:draft,plan},invoke);
-  const {thread}=await invoke('start',{...data,researchId:record.id,full:false});
+  const {thread}=await invoke('start',{...data,researchId:record.id,finishResearch:true,full:false});
   if(!thread)throw new Error('Агент не запущен. Повторите запуск из карточки.');
   return {agent:agent.name,...await started(record,thread)};
 }

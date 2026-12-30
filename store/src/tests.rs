@@ -17,3 +17,4 @@ mod cards;
 mod documents;
 mod notes;
 mod research;
+mod workflow;

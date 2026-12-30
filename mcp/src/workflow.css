@@ -1,0 +1,49 @@
+.flow-form,.flow-form label{display:grid;gap:7px}
+.flow-form{gap:14px}
+.flow-form label{font-size:13px;color:var(--muted)}
+.flow-form label:has(input[type=checkbox]){display:flex;align-items:center;justify-content:space-between}
+.flow-form :is(input:not([type=checkbox]),textarea){width:100%;box-sizing:border-box;color:var(--text)}
+.flow-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.flow-package{margin:14px 0}
+.flow-package p{white-space:pre-wrap;overflow-wrap:anywhere}
+.card .roi-chip{background:color-mix(in srgb,var(--roi) 15%,transparent);color:var(--roi);font-weight:600;border:none;border-radius:7px;padding:3px 8px;font-variant-numeric:tabular-nums;cursor:pointer}
+.card .roi-chip.partial{color:var(--muted);background:var(--field)}
+.card .flow-links{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.flow-links button{cursor:pointer}
+.card .flow-links button{font-size:12px;border:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.card.flow-archived{cursor:grab;color:var(--muted)}
+.card.flow-archived .title{font-size:14px;overflow-wrap:anywhere}
+.archived-note-text{white-space:pre-wrap;overflow-wrap:anywhere}
+#purchase-dialog .task-primary{float:right;margin:0 0 10px 12px}
+.task-primary[hidden]{display:none!important}
+#panel .task-primary{flex:none;white-space:nowrap;padding:7px 14px;font-size:13px}
+#panel .top:has(.task-primary:not([hidden])){flex-wrap:wrap}
+#panel .top:has(.task-primary:not([hidden])) #p-delete{display:none}
+@container (max-width:670px){
+  #panel .task-primary{padding-inline:10px}
+  #panel.has-study-tabs .top:has(.task-primary:not([hidden])) #p-key{display:none}
+  #panel.has-study-tabs .top:has(.task-primary:not([hidden])) .task-tabs .ghost:has(.icon){font-size:0;width:30px;padding:0;gap:0;justify-content:center}
+  #panel.has-study-tabs .top:has(.task-primary:not([hidden])) .task-tabs .icon{display:inline-flex}
+}
+#panel:has(.research-drawer-details:not([hidden])) :is(.native-status-label,span:has(>#p-status)){display:none}
+.column[data-status=archive] .status-icon{opacity:.6}
+.card .roi-chip{--roi:hsl(var(--hue) 80% 35%)}
+:root[data-theme=dark] .card .roi-chip{--roi:hsl(var(--hue) 78% 63%)}
+#panel .flow-connection{font-size:13px}
+#panel .flow-controls select{max-width:100%}
+.flow-controls .entity-actions{display:flex;flex-wrap:wrap;gap:7px}
+.flow-controls .btn{font-size:13px}
+#panel .flow-controls .field{width:auto}
+.flow-status{color:var(--muted);font-size:12px;display:block;margin:6px 0}
+#columns .flow-links>.tag:hover{background:var(--hover)}
+#columns .flow-archived small{display:block;margin-top:6px}
+#columns .card .flow-links .urgent{color:var(--danger)}
+#columns .card .flow-links button:focus-visible{outline:2px solid var(--link)}
+.flow-chain{margin:12px 0 16px;font-size:14px}
+.flow-chain summary{cursor:pointer;font-weight:600;padding:8px 0}
+.flow-chain summary span{font-size:13px;color:var(--muted);font-weight:400;margin-left:12px}
+.flow-chain .history-entry{position:relative;margin:0 0 0 5px;border-left:1px solid var(--line);padding:8px 0 10px 16px;overflow-wrap:anywhere}
+.flow-chain .history-entry:before{content:"";position:absolute;top:14px;left:-3.5px;width:6px;height:6px;background:var(--muted);border-radius:50%}
+.flow-chain .history-entry:first-of-type:before{background:var(--text)}
+.flow-chain .history-entry small{display:block;color:var(--muted)}
+#columns .flow-archived .roi-chip{display:inline-block;margin-top:8px}

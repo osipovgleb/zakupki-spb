@@ -57,7 +57,7 @@ test('dropping a feed row saves it first, adding it to a custom board does not l
   const key={id:'42'};
   const feed={...key,from_feed:true,title:'Public'};
   await view.placePurchase(call,feed,{project:'pens'});
-  assert.deepEqual(calls.splice(0),[['feed_save',{...key,from_feed:true}],['project_link',{...key,project:'pens'}]]);
+  assert.deepEqual(calls.splice(0),[['feed_save',key],['project_link',{...key,project:'pens'}]]);
   await view.placePurchase(call,key,{project:'pens'});
   assert.deepEqual(calls.splice(0),[['project_link',{...key,project:'pens'}]]);
   await view.placePurchase(call,feed,{research:true});
@@ -83,8 +83,8 @@ test('sidebar accepts only a local purchase, highlights one destination and hand
     const classes=new Set(),listeners={};
     return {classes,classList:{add:c=>classes.add(c),remove:c=>classes.delete(c)},
       addEventListener:(type,fn)=>listeners[type]=fn,contains(other){return other===this;},
-      emit(type,target){
-        const event={target,dataTransfer:{types:[],setData(type,text){this[type]=text;}},
+      emit(type,target,point={}){
+        const event={target,...point,dataTransfer:{types:[],setData(type,text){this[type]=text;}},
           preventDefault(){this.defaultPrevented=true;}};
         listeners[type](event);
         return event;
@@ -97,7 +97,8 @@ test('sidebar accepts only a local purchase, highlights one destination and hand
   const link={closest:()=>pens},notes={closest:()=>null};
   const state={on:'local',board:{projects:[pens.dataset]}};
   const saved=[];
-  const active=view.installPurchaseDrop(nav,research,state,(source,board)=>saved.push([source.id,board]));
+  const orders=element(),personal=element();
+  const active=view.installPurchaseDrop(nav,research,state,(source,board)=>saved.push([source.id,board]),{orders,notes:personal});
   const card=view.draggablePurchase({},{from_feed:true,id:'42'});
   assert.equal(card.draggable,true);
   doc.emit('dragstart',{});
@@ -122,11 +123,25 @@ test('sidebar accepts only a local purchase, highlights one destination and hand
   doc.emit('dragstart',card);
   doc.emit('dragend',card);
   nav.emit('drop',link);
+  state.dragging=3;
+  nav.children=[orders,personal,pens];
+  nav.children.forEach((child,i)=>{
+    child.getBoundingClientRect=()=>({left:0,right:240,top:i*40,bottom:i*40+38});
+    child.closest=()=>child;
+  });
+  for(const clientY of [18,58,96]){
+    doc.emit('dragstart',card);
+    const point={clientX:50,clientY};
+    assert.equal(nav.emit('dragenter',nav,point).dataTransfer.dropEffect,'move');
+    assert.ok(nav.emit('drop',nav,point).defaultPrevented);
+    doc.emit('dragend',card);
+  }
   state.on='shared';
   doc.emit('dragstart',card);
   nav.emit('drop',link);
   assert.deepEqual(JSON.parse(JSON.stringify(saved)),[
-    ['42',{project:'pens',name:'Ручки'}],['42',{research:true,name:'Исследования'}]
+    ['42',{project:'pens',name:'Ручки'}],['42',{research:true,name:'Исследования'}],
+    ['42',{orders:true,name:'Закупки'}],['42',{notes:true,name:'Мои задачи'}],['42',{project:'pens',name:'Ручки'}]
   ]);
 });
 

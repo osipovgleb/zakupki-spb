@@ -1,0 +1,201 @@
+use super::*;
+
+pub(super) fn save(db: &Connection, p: &str, id: &str, t: PersonalTask) -> Result<Value> {
+    let priority = t.priority.as_deref().unwrap_or("normal");
+    ensure!(
+        valid_key(&t.key)
+            && required(&t.text, 4000)
+            && matches!(priority, "normal" | "high")
+            && t.reminder.as_deref().is_none_or(|s| s.len() == 16
+                && chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_ok()),
+        bad("Проверьте ключ, действие, приоритет и время по Москве")
+    );
+    let previous = db
+        .query_row(
+            "SELECT n.note,n.revision,n.state,n.text FROM personal_tasks a JOIN notes n USING(note)
+        WHERE a.profile=?1 AND a.purchase=?2 AND a.task_key=?3",
+            params![p, id, t.key],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let note = if let Some((note, revision, state, text)) = previous {
+        if t.revision.is_none() && t.text == text {
+            return Ok(json!({"note":note,"revision":revision,"state":state,"created":false}));
+        }
+        ensure!(
+            !db.query_row(
+                "SELECT ?1 IN (SELECT note FROM cancelled_notes)",
+                [note],
+                |r| r.get::<_, bool>(0)
+            )?,
+            bad("Задача в архиве")
+        );
+        ensure!(
+            t.revision == Some(revision) && state != "done" && revision < u32::MAX,
+            Fault::Conflict
+        );
+        db.execute("UPDATE notes SET text=?1,reminder=?2,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE note=?3",params![t.text,t.reminder,note])?;
+        db.execute(
+            "UPDATE personal_tasks SET priority=?1,blocking=?2 WHERE note=?3",
+            params![priority, t.blocking, note],
+        )?;
+        note
+    } else {
+        ensure!(t.revision.unwrap_or(0) == 0, Fault::Conflict);
+        db.execute(
+            "INSERT INTO notes(revision,text,state,reminder) VALUES(1,?1,'inbox',?2)",
+            params![t.text, t.reminder],
+        )?;
+        let note = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO personal_tasks VALUES(?1,?2,?3,?4,?5,?6)",
+            params![note, p, id, t.key, priority, t.blocking],
+        )?;
+        db.execute(
+            "INSERT INTO note_purchases VALUES(?1,?2,?3)",
+            params![note, p, id],
+        )?;
+        note
+    };
+    if let Some(child) = t.related {
+        ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM research_links WHERE profile=?1 AND purchase=?2 AND related=?3)",params![p,id,child],|r|r.get::<_,bool>(0))?,bad("Позиция другого тендера"));
+        db.execute(
+            "INSERT OR IGNORE INTO note_purchases VALUES(?1,?2,?3)",
+            params![note, p, child],
+        )?;
+    }
+    Ok(json!({"note":note,"revision":t.revision.unwrap_or(0)+1,"blocking":t.blocking,"id":id}))
+}
+pub fn waiting(db: &Connection, p: &str, id: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM personal_tasks t JOIN notes n USING(note) WHERE t.profile=?1 AND t.purchase=?2 AND t.blocking=1 AND n.state!='done' AND n.note NOT IN (SELECT note FROM cancelled_notes))",params![p,id],|r|r.get(0))?)
+}
+
+pub(super) fn followups(db: &Connection, v: Value) -> Result<Value> {
+    if let Some(serial) = v["serial"].as_i64() {
+        if let Some(error) = v["error"].as_str() {
+            db.execute(
+                "UPDATE tender_followups SET error=?1 WHERE serial=?2",
+                params![error, serial],
+            )?;
+        } else {
+            db.execute("DELETE FROM tender_followups WHERE serial=?1", [serial])?;
+        }
+        return Ok(json!({"ok":true}));
+    }
+    let jobs=read_many(db,"SELECT json_object('id',f.purchase,'serial',f.serial,'reason',f.reason,'task',l.task,'state',s.state)
+        FROM tender_followups f JOIN tender_states s USING(profile,purchase)
+        JOIN purchase_primary l USING(source_key)
+        WHERE f.error IS NULL AND s.state!='completed' AND s.source_key NOT IN (SELECT source_key FROM closed_tenders)
+        AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.task=l.task AND c.phase='working')
+        AND NOT EXISTS(SELECT 1 FROM personal_tasks t JOIN notes n USING(note) WHERE t.profile=f.profile AND t.purchase=f.purchase AND t.blocking=1 AND n.state!='done' AND n.note NOT IN (SELECT note FROM cancelled_notes))
+        ORDER BY f.serial LIMIT 4",[])?;
+    let stopped=read_many(db,"SELECT json_object('task',c.task) FROM chats c JOIN kanzo_links k USING(task) JOIN purchase_identities i USING(profile,purchase)
+        WHERE c.phase='working' AND i.source_key IN (SELECT source_key FROM closed_sources)",[])?;
+    Ok(json!({"items":jobs,"stopped":stopped}))
+}
+
+pub(super) fn learn(db: &Connection, t: Learning) -> Result<Value> {
+    ensure!(
+        valid_key(&t.topic)
+            && t.topic.len() <= 68
+            && required(&t.text, 2000)
+            && required(&t.title, 100),
+        bad("Укажите тему, название и краткий вывод")
+    );
+    let code = format!("experience-{}", t.topic.to_ascii_lowercase());
+    let title = format!("Опыт · {}", t.title);
+    let entry = format!("Тендер {} · {}", t.id, t.text.trim());
+    let prior = db
+        .query_row(
+            "SELECT knowledge,description,title FROM knowledge_entries WHERE code=?1",
+            [&code],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((n, old, name)) = prior {
+        ensure!(
+            name.starts_with("Опыт · "),
+            bad("Выберите отдельную тему для наблюдения")
+        );
+        if !old.contains(&entry) {
+            let updated = format!("{old}\n\n{entry}");
+            ensure!(
+                updated.chars().count() <= 8000,
+                bad("Запись заполнена, выберите более узкую тему")
+            );
+            db.execute("UPDATE knowledge_entries SET description=?1,revision=revision+1 WHERE knowledge=?2",params![updated,n])?;
+        }
+    } else {
+        db.execute(
+            "INSERT INTO knowledge_entries(code,title,description) VALUES(?1,?2,?3)",
+            params![code, title, entry],
+        )?;
+    }
+    Ok(json!({"code":code}))
+}
+
+// Match procurement subjects before reading any chat. Never open unrelated or general chats.
+pub(super) fn similar(db: &Connection, p: &str, id: &str, t: Experience) -> Result<Value> {
+    let word = t.query.trim().to_lowercase();
+    ensure!(
+        (4..=80).contains(&word.chars().count())
+            && ![
+                "поставка",
+                "товар",
+                "товаров",
+                "оказание",
+                "услуг",
+                "работ",
+                "выполнение"
+            ]
+            .contains(&word.as_str()),
+        bad("Выберите характерное слово из названия товара или поставщика")
+    );
+    let titles=read_many(db,"SELECT json_object('id',s.purchase,'task',l.task,'state',s.state,'title',json_extract(c.body,'$.title'),
+        'items',(SELECT group_concat(json_extract(i.body,'$.title')||' '||coalesce(json_extract(i.body,'$.plan.supplier'),'')) FROM research_links a JOIN cards i ON i.profile=a.profile AND i.purchase=a.related WHERE a.profile=s.profile AND a.purchase=s.purchase AND i.revision=(SELECT max(revision) FROM cards n WHERE n.profile=i.profile AND n.purchase=i.purchase)))
+        FROM tender_states s JOIN cards c USING(profile,purchase) LEFT JOIN purchase_primary l USING(source_key)
+        WHERE s.profile=?1 AND c.revision=(SELECT max(revision) FROM cards n WHERE n.profile=c.profile AND n.purchase=c.purchase)
+        ORDER BY c.recorded_at DESC",[p])?;
+    let matches = |v: &Value| {
+        ["title", "items"].iter().any(|k| {
+            v[*k]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains(&word))
+        })
+    };
+    ensure!(
+        titles.iter().any(|v| v["id"] == id && matches(v)),
+        bad("Слово не относится к текущему тендеру")
+    );
+    let mut items = vec![];
+    for mut row in titles
+        .into_iter()
+        .filter(|v| v["id"] != id && matches(v) && v["task"].is_i64())
+    {
+        let excerpts=read_many(db,"SELECT json_object('role',m.role,'text',substr(m.message,1,1200),'date',m.created_at) FROM chats c JOIN chat_messages m USING(thread)
+          WHERE c.task=?1 AND m.role IN ('assistant','user') ORDER BY m.seq DESC LIMIT 4",[row["task"].as_i64()])?;
+        if excerpts.is_empty() {
+            continue;
+        }
+        row["excerpts"] = json!(excerpts);
+        row.as_object_mut().unwrap().remove("items");
+        items.push(row);
+        if items.len() == 5 {
+            break;
+        }
+    }
+    Ok(json!({"items":items}))
+}

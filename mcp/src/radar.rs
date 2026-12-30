@@ -133,9 +133,7 @@ pub async fn command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
             status["refreshing"] = json!(REFRESH.try_lock().is_err());
             Ok(status)
         }
-        "feed_configure" | "feed_exclude" | "research_get" | "research_board" => {
-            g.post(STORE, op, v).await
-        }
+        "feed_configure" | "feed_exclude" | "research_board" => g.post(STORE, op, v).await,
         "feed_save" | "research_enqueue" => save_from_feed(g, v, op == "research_enqueue").await,
         // Manual moves between journal phases are independent of Kanzo task status.
         "research_update" => g.post(STORE, op, v).await,
@@ -179,8 +177,36 @@ pub async fn started(g: &Gateway, input: Value) -> Result<Value> {
 
 pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
     match op {
-        "research_get" => g.post(STORE, op, v).await,
+        "research_get" => {
+            let mut item = g.post(STORE, op, v).await?;
+            if let Some(boards) = item["placements"].as_array_mut() {
+                let mut statuses = std::collections::HashMap::new();
+                for board in boards.iter_mut().filter(|b| b["archived"] != 1) {
+                    let Some(task) = board["task"].as_i64() else {
+                        continue;
+                    };
+                    if !statuses.contains_key(&task)
+                        && let Ok(detail) = g.kanzo("kanzo_task", json!({"task":task})).await
+                    {
+                        statuses.insert(task, detail["task"]["status"].clone());
+                    }
+                    if let Some(status) = statuses.get(&task) {
+                        board["status"] = status.clone();
+                    }
+                }
+            }
+            Ok(item)
+        }
         "research_update" => {
+            if v["phase"] == "ready" {
+                let record = g.post(STORE, "research_get", json!({"id":v["id"]})).await?;
+                ensure!(
+                    record["related_purchases"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|c| c["plan"].is_object())),
+                    "Запишите товары и услуги через tender_item и перечитайте research_get перед передачей на одобрение."
+                );
+            }
             let mut item = g.post(STORE, op, v).await?;
             if let Err(error) = sync_agent_work(g, &item).await {
                 // The journal revision is already committed. Never retry the write.
@@ -217,8 +243,8 @@ async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
     };
     let detail = g.kanzo("kanzo_task", json!({"task":task})).await?;
     let card = &detail["task"];
-    let status = if item["phase"] == "ready" {
-        "done"
+    let status = if item["waiting"] == true || item["phase"] == "ready" {
+        "review"
     } else {
         "doing"
     };

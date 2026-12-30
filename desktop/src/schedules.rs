@@ -98,6 +98,7 @@ pub fn start(window: WebviewWindow) {
             if checked != Some(minute) && tick(&window, minute).is_ok() {
                 checked = Some(minute);
             }
+            let _ = agents::followups(&window);
             std::thread::sleep(Duration::from_secs(5));
         }
     });
