@@ -799,7 +799,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     return list;
   }
   function renderStudy(box,r,view,group){
-    box.append(chain(r));
+    if(!view.inline)box.append(chain(r));
     const placements=group&&!r.archived&&purchasePlacements(group.purchase,group,view);
     const controls=view.controls||el('div',{class:'props study-controls'});
     controls.replaceChildren();
@@ -917,7 +917,8 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   }
   const taskPanel=$('#panel');
   const studySummary=el('section',{class:'study-summary','aria-label':'Состояние исследования',hidden:true});
-  $('#p-title').after(studySummary);
+  const studyChain=el('div',{class:'study-chain'});
+  $('#p-title').after(studySummary,studyChain);
   const studyControls=el('div',{class:'study-controls'});
   const statusControl=$('#p-status').parentElement;
   const nativeLabel=statusControl.previousSibling;
@@ -946,12 +947,14 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       studyRevision=research.revision;
       const group=groups.items[0];
       const view={inline:true,controls:studyControls,current,refresh:refreshStudy,report:e=>toast(e.message)};
-      const expanded=studyContent.querySelector('.flow-chain')?.open;
+      const history=chain(research);
+      history.open=!!studyChain.firstElementChild?.open;
+      studyChain.replaceChildren(history);
       studyContent.replaceChildren();
       renderStudy(studyContent,research,view,group);
-      if(expanded)studyContent.querySelector('.flow-chain').open=true;
     }catch(e){
       if(!current())return;
+      studyChain.replaceChildren();
       studyControls.replaceChildren();
       for(const pane of [studyContent,tabs.purchases]){
         pane.replaceChildren(el('p',{role:'status'},e.message),button('Повторить',refreshStudy));
@@ -1002,7 +1005,8 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     const restore=current&&(r?.archived||manualArchive(current,state.project));
     taskAction.hidden=!(current&&(restore||r));
     taskAction.textContent=restore?'Вернуть из архива':'Изменить тендер';
-    team.commentHint(r);
+    $('#invoke-agent').hidden=!!r?.archived;
+    team.commentHint(r?.archived?null:r);
     const next=current&&r?current:null;
     const facts=next?[r.number&&'Тендер № '+r.number,r.customer,r.max_sum&&money(r.max_sum),
       r.deadline&&'до '+local(at(r.deadline),true)+' МСК'].filter(Boolean).join(' · '):'';
@@ -1014,6 +1018,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       if(next)tabs.files.append(taskDocuments);
       else studyDetails.after(taskDocuments);
       studyControls.replaceChildren();
+      studyChain.replaceChildren();
       studyDetails.hidden=!next;
       studyContent.replaceChildren();
       studyDetails.replaceChildren(studyContent);

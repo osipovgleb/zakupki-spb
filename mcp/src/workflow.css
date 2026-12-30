@@ -39,11 +39,13 @@
 #columns .flow-archived small{display:block;margin-top:6px}
 #columns .card .flow-links .urgent{color:var(--danger)}
 #columns .card .flow-links button:focus-visible{outline:2px solid var(--link)}
+.study-chain:empty{display:none}
 .flow-chain{margin:12px 0 16px;font-size:14px}
 .flow-chain summary{cursor:pointer;font-weight:600;padding:8px 0}
 .flow-chain summary span{font-size:13px;color:var(--muted);font-weight:400;margin-left:12px}
-.flow-chain .history-entry{position:relative;margin:0 0 0 5px;border-left:1px solid var(--line);padding:8px 0 10px 16px;overflow-wrap:anywhere}
+.flow-chain .history-entry{position:relative;margin:0 0 0 5px;border-top:0;border-left:1px solid var(--border);padding:8px 0 10px 16px;overflow-wrap:anywhere}
 .flow-chain .history-entry:before{content:"";position:absolute;top:14px;left:-3.5px;width:6px;height:6px;background:var(--muted);border-radius:50%}
 .flow-chain .history-entry:first-of-type:before{background:var(--text)}
+.flow-chain .history-entry p{margin:3px 0;white-space:pre-wrap}
 .flow-chain .history-entry small{display:block;color:var(--muted)}
 #columns .flow-archived .roi-chip{display:inline-block;margin-top:8px}
