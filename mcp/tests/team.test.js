@@ -27,9 +27,9 @@ test('note suggestions prefer explicit links and matching open notes',()=>{
   assert.deepEqual(view.matchingNotes(lot,notes),[linked,word]);
 });
 
-test('tender notes require a direct link or a shared source even when another title matches',()=>{
-  const same={purchases:[{id:'old',source_key:'estore:42'}]};
-  const direct={purchases:[{id:'43'},{id:'42'}],state:'done'};
-  const others=[{text:lot.title},{id:'43'},{id:'42',task_key:'call'}];
-  assert.deepEqual(view.linkedNotes({...lot,source_key:'estore:42'},[same,...others,direct]),[same,direct]);
+test('active chats take precedence over archived parents, idle archives can continue',()=>{
+  const parent={...done,archived_at:'today',successor:'next'};
+  const next={...done,thread:'next'};
+  assert.deepEqual(view.researchCrew(lot,[parent,next]),[next]);
+  assert.deepEqual(view.researchCrew(lot,[{...parent,successor:null}]).map(c=>c.thread),['first']);
 });

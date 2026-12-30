@@ -9,6 +9,7 @@ registry.js
 feed-table.js
 settings.js
 agents/outcome.js
+tender-drawer.js
 radar.js
 catalog.js
 agents/assignment.js
@@ -29,3 +30,4 @@ catalog.css
 agents.css
 team.css
 mascots.css
+tender-drawer.css

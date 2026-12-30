@@ -696,37 +696,23 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     const create=()=>catalog.edit(null,{standalone:true,onSaved:add});
     const section=el('section',{class:'purchase-placements'});
     if(!view.inline)section.append(el('h4',{},'Связанные закупки'));
-    for(const item of related){
-      if(item.plan){
-        const p=item.plan;
-        const info=[purchaseSummary(item),purchaseFacts(item,true)].filter(Boolean).join(' · ');
-        const row=catalogResult(icon('catalog-purchases'),item.title,info,(item.archived?'Архив · ':'')+orderStates[p.status],()=>inspect(item));
-        section.append(row);
-        continue;
-      }
-      const remove=button('',async()=>{
-        if(remove.disabled)return;
-        remove.disabled=true;
+    const remove=item=>{
+      const control=button('',async()=>{
+        if(control.disabled)return;
+        control.disabled=true;
         try{
           await call('research_link',{...key(r),related:item.id,linked:false});
           if(view.current())await view.refresh();
         }catch(e){if(view.current())view.report(e);}
-        finally{remove.disabled=false;}
-      },'ghost related-remove');
-      remove.append(icon('close'));
-      remove.setAttribute('aria-label','Убрать связь с закупкой «'+item.title+'»');
-      const info=item.product?[purchaseSummary(item),purchaseFacts(item,true)].filter(Boolean).join(' · '):purchaseFacts(item);
-      const row=catalogResult(icon('catalog-purchases'),item.title,info||item.result?.summary||'',catalog.stageTitle(item.stage),()=>inspect(item));
-      section.append(el('div',{class:'related-purchase'},row,...(r.archived?[]:[remove])));
-    }
-    const priced=related.filter(item=>Number.isSafeInteger(item.price_kopecks));
-    if(related.length>1&&priced.length){
-      const total=priced.reduce((sum,item)=>sum+BigInt(item.price_kopecks),0n);
-      const fraction=String(total%100n).padStart(2,'0');
-      const amount=(total/100n).toLocaleString('ru-RU')+(total%100n?','+fraction:'')+' ₽';
-      const coverage=priced.length<related.length?' · указаны цены '+priced.length+' из '+related.length:'';
-      section.append(el('small',{},'Сумма цен связанных закупок '+amount+coverage));
-    }
+        finally{control.disabled=false;}
+      },'ghost plan-remove');
+      control.append(icon('close'));
+      control.setAttribute('aria-label','Убрать связь с закупкой «'+item.title+'»');
+      return control;
+    };
+    section.append(tenderPlan(related,{inspect,remove:r.archived?null:remove,link,
+      stageTitle:catalog.stageTitle,missing:view.inline&&onlyMissing,
+      onFilter:value=>{if(view.inline){onlyMissing=value;tabs.purchases.scrollTop=0;}}}));
     if(!r.archived&&(!r.workflow||['research','won','executing'].includes(r.workflow)))section.append(actions(flow.act('Добавить позицию',()=>flow.editLine(r)),button('Привязать закупку',()=>catalog.choosePurchase({title:'Привязать закупку',
       onSelect:add,onCreate:create,onPurchasesBoard:true,exclude:[r.id,...related.map(item=>item.id)]}))));
     return section;
@@ -791,13 +777,14 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
         if(entry.kind==='transfer')detail=projectList().find(p=>p.slug===detail)?.name||detail;
         const title=stepLabels[entry.kind]||orderStates[entry.kind.replace(/^order_/,'')]||'Изменение';
         const event=el('div',{class:'history-entry'},el('small',{},title+' · '+time));
-        if(detail)event.append(el('div',{},detail));
+        if(detail)event.append(tasks.has(entry.note)?button(briefLine(detail),()=>team.openPersonal(entry.note),'team-link'):journalNote(detail));
         list.append(event);
         continue;
       }
-      const event=el('div',{class:'history-entry'},
-        el('small',{},[entry.comment?'Комментарий':phases[entry.phase],time].join(' · ')),
-        journalNote(entry.note));
+      const event=el('details',{class:'history-entry study-event'},
+        el('summary',{},el('small',{},[entry.comment?'Комментарий':phases[entry.phase],time].join(' · ')),
+          briefLine(entry.note,110)),journalNote(entry.note));
+      event.dataset.version=entry.revision||entry.recorded_at;
       if(entry.estimate)event.append(el('small',{},'Цены '+entry.estimate.priced+' из '+entry.estimate.total+' · расходы '+cents(entry.estimate.cost_kopecks)));
       list.append(event);
     }
@@ -819,12 +806,18 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     if(r.reason)box.append(el('p',{},r.reason));
     if(!view.controls)box.append(controls);
     if(!view.inline&&r.max_sum)box.append(el('p',{},'Начальная цена '+money(r.max_sum)+(r.deadline?' · до '+local(at(r.deadline),true)+' МСК':'')));
-    if(r.estimate)box.append(result(r,true),el('p',{},'Оферта '+cents(r.estimate.bid_kopecks)+' · Расходы '+cents(r.estimate.cost_kopecks)+' · Позиций '+r.estimate.priced+' из '+r.estimate.total));
-    if(r.risks)box.append(el('h4',{class:'urgent'},'Риски'),el('p',{},r.risks));
-    if(r.next_action&&!r.archived)box.append(el('h4',{},'Следующий шаг'),el('p',{},r.next_action));
-    if(view.inline)tabs.purchases.replaceChildren(relatedPurchases(r,view));
-    else box.append(relatedPurchases(r,view));
-    flow.connections(box,view.inline?{...r,personal_tasks:r.personal_tasks.filter(task=>task.key)}:r);
+    if(r.estimate)box.append(el('details',{class:'study-breakdown',open:!view.inline},el('summary',{},'Как посчитано'),result(r,true),
+      el('p',{},'Оферта '+cents(r.estimate.bid_kopecks)+' · Расходы '+cents(r.estimate.cost_kopecks)+' · Позиций '+r.estimate.priced+' из '+r.estimate.total)));
+    if(view.inline){
+      tabs.purchases.replaceChildren(relatedPurchases(r,view));
+      tabs.notes.replaceChildren(tenderTasks(r,team.openPersonal,flow.addTask));
+      tabs.countTasks(r.personal_tasks.filter(t=>!t.archived&&!['cancelled','done'].includes(t.state)).length);
+    }else{
+      if(r.risks)box.append(el('h4',{class:'urgent'},'Риски'),journalNote(r.risks));
+      if(r.next_action&&!r.archived)box.append(el('h4',{},'Следующий шаг'),journalNote(r.next_action));
+      box.append(relatedPurchases(r,view));
+    }
+    flow.connections(box,r,!view.inline);
     if(!view.inline)boardFields.editor(box,'research',r.id);
   }
   async function linkedTender(id,tab='card',thread){
@@ -971,9 +964,34 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   const studyContent=el('div',{class:'radar-detail'});
   const studyDetails=el('section',{class:'section research-drawer-details',hidden:true},studyContent);
   const taskDocuments=$('#task-documents');
-  taskDocuments.before(studyDetails);
+  // Keep Kanzo's original controls mounted so editing, tags and keyboard
+  // navigation keep working when the tender properties are folded.
+  const props=statusControl.closest('.props');
+  const description=$('#p-desc').closest('.section');
+  // The standard Kanzo renderer misses bare URLs after a line break.
+  const nativeShowDesc=showDesc;
+  showDesc=()=>{
+    nativeShowDesc();
+    const view=$('#p-desc-view'),text=$('#p-desc').value;
+    if(!view.hidden&&/https?:\/\//i.test(text))view.innerHTML=markdown(chatMarkdown(text));
+  };
+  const factsList=el('dl',{class:'study-record'});
+  const options=el('details',{class:'study-options',hidden:true},el('summary',{},'Свойства и описание'),factsList);
+  options.ontoggle=()=>{if(options.open)fit($('#p-desc'));};
+  const url=$('#p-url');
+  const visit=el('a',{class:'study-visit',target:'_blank',rel:'noopener noreferrer'},'Открыть ↗');
+  url.after(visit);
+  function refreshUrl(){
+    const target=url.value.trim();
+    visit.hidden=!/^https?:\/\//i.test(target)||!url.validity.valid;
+    if(visit.hidden)visit.removeAttribute('href');else visit.href=target;
+  }
+  url.addEventListener('input',refreshUrl);
+  const summaryBody=el('div',{class:'study-brief'});
+  studySummary.after(summaryBody,studyDetails,studyChain,options);
+  let onlyMissing=false;
   let studyTask,studyRevision,studyPurchaseRevision,studyEvents,studyRequest=0;
-  const eventKey=r=>JSON.stringify([r.last_event,r.followup,r.followup_error,r.waiting,r.column,r.archived,r.destination]);
+  const eventKey=r=>JSON.stringify([r.last_event,r.followup,r.followup_error,r.waiting,r.column,r.archived,r.destination,r.open_tasks]);
   async function refreshStudy(){
     const task=studyTask;
     const record=researchMap.byTask.get(task);
@@ -988,7 +1006,10 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       studyRevision=research.revision;
       const group=groups.items[0];
       const view={inline:true,controls:studyControls,current,refresh:refreshStudy,report:e=>toast(e.message)};
+      const expanded=new Set([...studyChain.querySelectorAll('.study-event[open]')].map(n=>n.dataset.version));
       const history=chain(research);
+      for(const event of history.querySelectorAll('.study-event'))event.open=expanded.has(event.dataset.version);
+      renderTenderBrief(summaryBody,research,tabs,link);
       history.open=!!studyChain.firstElementChild?.open;
       const people=contributors(research);
       studyChain.replaceChildren(history,people);
@@ -998,7 +1019,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       if(!current())return;
       studyChain.replaceChildren();
       studyControls.replaceChildren();
-      for(const pane of [studyContent,tabs.purchases]){
+      for(const pane of [studyContent,tabs.purchases,tabs.notes]){
         pane.replaceChildren(el('p',{role:'status'},e.message),button('Повторить',refreshStudy));
       }
     }
@@ -1054,11 +1075,23 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       r.deadline&&'до '+local(at(r.deadline),true)+' МСК'].filter(Boolean).join(' · '):'';
     const stage=r?.purchase_stage&&catalog.stageTitle(r.purchase_stage);
     renderResearchSummary(studySummary,next?r:null,r?studyLabel(r):'',next?team.activity(r):'',facts,r?.archived?archiveLabel(r):r?.workflow?decisions[r.workflow]:stage);
+    refreshUrl();
+    if(next)factsList.replaceChildren(...researchFacts(r).flatMap(([label,text])=>[el('dt',{},label),el('dd',{},text)]));
     if(studyTask!==next){
       studyTask=next;studyRevision=null;studyRequest++;
-      tabs.study(!!next,pane=>team.tenderNotes(pane,r));
-      if(next)tabs.files.append(taskDocuments);
-      else studyDetails.after(taskDocuments);
+      onlyMissing=false;options.open=false;options.hidden=!next;
+      summaryBody.replaceChildren();summaryBody.hidden=!next;
+      const docs=next?tenderDocuments(r,{call,link,button}):null;
+      tabs.study(!!next,docs?.load);
+      if(next){
+        options.append(props,description);
+        tabs.countTasks(r.open_tasks||0);
+        tabs.notes.append(el('p',{class:'team-sub'},'Загружаем задачи…'));
+        tabs.files.replaceChildren(docs.node,taskDocuments);
+      }else{
+        options.after(props,description,taskDocuments);
+        tabs.files.replaceChildren();
+      }
       studyControls.replaceChildren();
       studyChain.replaceChildren();
       studyDetails.hidden=!next;

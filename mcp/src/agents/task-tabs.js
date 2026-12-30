@@ -8,7 +8,7 @@ function taskTabs(panel,chat){
   const files=el('section',{id:'task-files',class:'task-section',hidden:true});
   const bar=el('div',{class:'task-tabs',role:'tablist','aria-label':'Задача',hidden:true});
   const pages=[card,chat,notes,purchases,files];
-  const labels=['Карточка','Чат','Заметки','Закупки','Документы'];
+  const labels=['Карточка','Чат','Задачи','Закупки','Документы'];
   const compactIcons=[null,null,'rename','catalog-purchases','catalog-contracts'];
   const tabs=pages.map((page,i)=>el('button',{
     type:'button',class:'ghost',role:'tab',id:page.id+'-tab','aria-controls':page.id,
@@ -17,7 +17,7 @@ function taskTabs(panel,chat){
   bar.append(...tabs);
   panel.querySelector('#p-key').after(bar);
   panel.append(chat,notes,purchases,files);
-  let active=0,onChat,onNotes,study=false;
+  let active=0,onChat,onFiles,study=false;
   const offsets=new Map();
   const scrollBox=page=>page===chat?chat.querySelector('.agent-reply'):page;
   function paint(){
@@ -44,7 +44,7 @@ function taskTabs(panel,chat){
     active=index;
     paint();
     if(page===chat)onChat();
-    if(page===notes)onNotes?.();
+    if(page===files)onFiles?.();
     if(page===card){
       // Kanzo may have refitted the textareas while the card was hidden.
       for(const id of ['#p-title','#p-desc','#p-comment'])fit($(id));
@@ -64,7 +64,7 @@ function taskTabs(panel,chat){
   paint();
   return {
     notes,purchases,files,
-    study(available,initNotes){
+    study(available,loadFiles){
       if(active>=2)select(0);
       study=available;
       panel.classList.toggle('has-study-tabs',study);
@@ -74,7 +74,7 @@ function taskTabs(panel,chat){
         page.replaceChildren();
         offsets.delete(page);
       }
-      onNotes=study?initNotes?.(notes):null;
+      onFiles=study?loadFiles:null;
       paint();
     },
     connect(show){
@@ -84,6 +84,13 @@ function taskTabs(panel,chat){
       if(pages[active]===chat)show();
     },
     card:()=>select(0),
+    showTasks:()=>select(2),
+    countTasks(count){
+      const text=labels[2]+(count?' · '+count:'');
+      tabs[2].firstChild.textContent=text;
+      tabs[2].setAttribute('aria-label',text);
+      tabs[2].title=text;
+    },
     showPurchases:()=>select(3),
     open:()=>select(1),
     reset(){

@@ -146,6 +146,30 @@ pub fn search(db: &Connection, q: &WorkspaceSearch) -> Result<Value> {
         .split_whitespace()
         .map(|s| folded(s.trim_start_matches('№')))
         .collect();
+    // Public attachments are read-only. Keep them out of the contract picker and
+    // the default cross-workspace search. Only current versions are listed.
+    if q.kind == RegistryDocuments {
+        let sql = "
+            SELECT json_object(
+              'id',j.purchase,'number',json_extract(s.body,'$.number'),
+              'tender_title',json_extract(s.body,'$.title'),
+              'card',CASE WHEN p.task IS NOT NULL THEN '#'||p.task END,
+              'name',j.filename,'title',json_extract(d.value,'$.title'),
+              'url',json_extract(d.value,'$.url'),'local_id',f.job,
+              'size_bytes',length(f.content))
+            FROM registry_jobs j
+            JOIN snapshots s ON s.seq=(
+              SELECT seq FROM snapshots WHERE purchase=j.purchase AND kind='detail'
+              ORDER BY seq DESC LIMIT 1)
+            JOIN json_each(s.body,'$.files') d ON json_extract(d.value,'$.id')=j.remote_id
+              AND coalesce(json_extract(d.value,'$.version'),'')=j.version
+            LEFT JOIN registry_files f ON f.job=j.seq
+            LEFT JOIN purchase_primary p ON p.source_key='estore:'||j.purchase
+            WHERE j.kind='file' AND j.active=1 AND (?1 IS NULL OR EXISTS(
+              SELECT 1 FROM purchase_identities WHERE profile=?1 AND source_key='estore:'||j.purchase))
+            ORDER BY p.task IS NULL,j.seq DESC";
+        return Ok(json!({"registry_documents":group(db,sql,q,&words,false)?}));
+    }
     let purchases = format!(
         "SELECT json_object({FIELDS},'managed',EXISTS(SELECT 1 FROM tender_states t WHERE t.source_key=i.source_key AND t.state!='research'),'parent_terms',(SELECT group_concat(r.purchase||' '||coalesce(json_extract(r.body,'$.number'),'')||' '||json_extract(d.body,'$.title')||' '||coalesce(json_extract(r.body,'$.customer'),'')) FROM research r JOIN cards d USING(profile,purchase)
           WHERE r.profile=c.profile AND (r.purchase=c.purchase OR r.purchase IN (SELECT l.purchase FROM research_links l WHERE l.profile=c.profile AND l.related=c.purchase)) AND r.revision=(SELECT max(revision) FROM research n WHERE n.profile=r.profile AND n.purchase=r.purchase) AND d.revision=(SELECT max(revision) FROM cards n WHERE n.profile=d.profile AND n.purchase=d.purchase)),

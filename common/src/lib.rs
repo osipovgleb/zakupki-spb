@@ -473,5 +473,7 @@ pub enum SearchKind {
     All,
     Purchases,
     Contracts,
+    /// Latest public tender attachments, separate from uploaded contracts. Request explicitly.
+    RegistryDocuments,
     Prices,
 }

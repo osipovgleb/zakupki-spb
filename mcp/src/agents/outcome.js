@@ -26,12 +26,8 @@ function renderResearchSummary(node,r,phase,activity,facts,stage){
   node.replaceChildren();
   if(!r)return;
   if(facts)node.append(el('div',{class:'study-source'},facts));
-  const title=r.comment?'Ваш комментарий':'Журнал';
+  const status=!r.in_research&&stage?stage:phase;
+  node.append(el('div',{class:'study-kicker'},[status,activity].filter(Boolean).join(' · ')));
   const excerpt=researchExcerpt(r);
-  node.append(el('div',{class:'study-kicker'},!r.in_research&&stage?'Статус тендера · '+stage:title+' · '+phase));
-  if(activity)node.append(el('div',{class:'study-activity'},activity));
   if(excerpt)node.append(el('strong',{},excerpt));
-  if(r.phase!=='queued'){
-    node.append(el('dl',{},...researchFacts(r).map(([label,text])=>[el('dt',{},label),el('dd',{},text)])));
-  }
 }

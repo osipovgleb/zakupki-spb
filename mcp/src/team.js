@@ -2,10 +2,6 @@ function teamKey(r){return r.id;}
 function notePurchases(note){
   return note.purchases??(note.id?[{id:note.id}]:[]);
 }
-function linkedNotes(r,notes){
-  return notes.filter(n=>!n.task_key&&notePurchases(n).some(link=>
-    link.id===r.id||r.source_key&&link.source_key===r.source_key));
-}
 function researchCrew(r,chats){
   const ids=new Set(r.links.map(l=>l.task));
   const matches=(chats||[]).filter(c=>ids.has(c.task)||
@@ -498,49 +494,6 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     if(n.note)boardFields.editor(custom,'notes',n.note);
     if(!context)text.focus({preventScroll:true});
   }
-  function tenderNotes(pane,r){
-    const list=el('div',{class:'tender-notes'});
-    const input=el('textarea',{class:'field',rows:3,maxlength:4000,
-      placeholder:'Добавить заметку…','aria-label':'Заметка к тендеру'});
-    const save=primary('Сохранить',async()=>{
-      if(!input.value.trim()||save.disabled)return;
-      save.disabled=input.disabled=true;
-      try{
-        await saveNote({text:input.value.trim(),revision:0,state:'inbox',purchases:[{id:r.id}]});
-        input.value='';
-        if(list.isConnected)await reload();
-      }catch(e){warning(e);}
-      finally{input.disabled=false;save.disabled=!input.value.trim();}
-    });
-    save.disabled=true;
-    input.oninput=()=>{save.disabled=!input.value.trim();};
-    if(editor&&!r.archived)pane.append(input,el('div',{class:'entity-actions'},save));
-    pane.append(list);
-    let request=0;
-    async function reload(){
-      const current=++request;
-      try{
-        const rows=linkedNotes(r,await loadNotes());
-        if(current!==request||!list.isConnected)return;
-        list.replaceChildren();
-        for(const n of rows){
-          const entry=el('article',{class:'history-entry'},journalNote(n.text));
-          entry.append(muted((n.archived?'Архив · ':'')+stateNames[n.state]));
-          if(n.reminder)entry.append(muted(date(n)));
-          if(editor&&!n.archived){
-            const edit=button('',()=>openPersonal(n.note),'ghost');
-            edit.setAttribute('aria-label','Открыть заметку № '+n.note);
-            edit.append(icon('rename'));
-            entry.append(edit);
-          }
-          list.append(entry);
-        }
-      }catch(e){
-        if(current===request&&list.isConnected)list.replaceChildren(muted(message(e)),button('Повторить',reload));
-      }
-    }
-    return reload;
-  }
   function activity(r){
     if(!brief.chats||!chats)return 'Статус агента недоступен';
     const lead=researchCrew(r,chats)[0];
@@ -781,5 +734,5 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     await show('notes');
     editNote({text:title||'',state:'inbox',revision:0,purchases:id?[{id}]:[]});
   }
-  return {show,openPersonal,newLinkedNote,refreshNotes,stalled:r=>['ready','error','question'].includes(researchCrew(r,chats)[0]?.phase),leave,people,activity,tenderNotes,commentHint,discussion,notesButton,setChats:items=>{chats=items;}};
+  return {show,openPersonal,newLinkedNote,refreshNotes,stalled:r=>['ready','error','question'].includes(researchCrew(r,chats)[0]?.phase),leave,people,activity,commentHint,discussion,notesButton,setChats:items=>{chats=items;}};
 }

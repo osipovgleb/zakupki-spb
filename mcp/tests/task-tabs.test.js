@@ -84,7 +84,7 @@ test('tender tabs work before the chat arrives, skip hidden tabs and clear on ch
   const {tabs,bar,card,chat}=drawer();
   const [details,dialog,notes,purchases,files]=bar.children;
   tabs.study(true);
-  assert.deepEqual(bar.children.filter(t=>!t.hidden).map(t=>t.children[0]),['Карточка','Заметки','Закупки','Документы']);
+  assert.deepEqual(bar.children.filter(t=>!t.hidden).map(t=>t.children[0]),['Карточка','Задачи','Закупки','Документы']);
   const key=(target,key)=>bar.onkeydown({target,key,preventDefault(){},stopPropagation(){}});
   key(details,'ArrowRight');
   assert.ok(notes.focused&&!tabs.notes.hidden&&card.hidden);

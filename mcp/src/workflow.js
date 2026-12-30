@@ -257,7 +257,7 @@ function installLifecycle({call,brief,pane,button,actions,label,select,dialog,ms
     close.onchange=()=>{if(close.value)rationale(r,close.value);close.value='';};
     return actions(...buttons,close);
   }
-  function connections(box,r){
+  function connections(box,r,includeTasks=true){
     if(r.followup_error)box.append(el('p',{class:'urgent'},'Агент не запущен · '+r.followup_error));
     if(r.package){
       const download=act('Скачать черновик',()=>{
@@ -267,12 +267,7 @@ function installLifecycle({call,brief,pane,button,actions,label,select,dialog,ms
       box.append(el('details',{class:'flow-package'},el('summary',{},'Пакет заявки'),
         el('p',{},r.package.draft),actions(download,...r.package.documents.map(n=>el('a',{href:'/contracts/file/'+n,target:'_blank',rel:'noopener'},'Документ № '+n)))));
     }
-    if(r.personal_tasks.length)box.append(el('h4',{},'Мои задачи · '+r.personal_tasks.length));
-    for(const task of r.personal_tasks){
-      box.append(catalogResult(icon('human'),taskHeadline(task),[task.priority==='high'?'Важно':'',task.reminder?.replace('T',' '),task.blocking&&task.state!=='done'?'Нужен ответ':''].filter(Boolean).join(' · '),
-        (task.archived?'Архив · ':'')+personalStates[task.original_state],()=>openPersonal(task.note)));
-    }
-    if(!r.archived)box.append(actions(act('Добавить задачу',()=>addTask(r))));
+    if(includeTasks)box.append(tenderTasks(r,openPersonal,addTask));
     if(r.placements.length){
       box.append(el('h4',{},'Тематические доски'));
       for(const b of r.placements)box.append(catalogResult(icon('board'),projects().find(p=>p.slug===b.project)?.name||b.project,

@@ -45,6 +45,17 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   const rows=el('div',{class:'results catalog-results','aria-live':'polite'});
   const back=btn('К закупкам',()=>openPurchasesBoard());
   catalog.append(el('header',{},el('div',{class:'info'},title),filter,back,create),rows);
+  let fromRegistry=true;
+  const sources=el('div',{class:'entity-tabs document-sources',role:'group','aria-label':'Источник документов',hidden:true});
+  for(const [label,source] of [['Из реестра',true],['Мои документы',false]]){
+    sources.append(btn(label,()=>{
+      if(source===fromRegistry)return;
+      fromRegistry=source;
+      clearTimeout(debounce);
+      list();
+    },'ghost'));
+  }
+  rows.before(sources);
   main.append(catalog);
   let active=null, listing=0, debounce, openPurchase, openPurchasesBoard, purchaseSaved;
   function leave(){
@@ -67,6 +78,8 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     document.documentElement.classList.add('in-catalog');
     for(const [k,b] of Object.entries(sideButtons))b.setAttribute('aria-current',k===kind?'page':'false');
     title.textContent=sections[kind];
+    sources.hidden=kind!=='contracts';
+    if(kind==='contracts')fromRegistry=!query;
     filter.placeholder=prompts[kind];filter.setAttribute('aria-label','Поиск · '+sections[kind]);filter.value=query;
     create.hidden=kind==='prices';
     const purchases=kind==='purchases';
@@ -113,17 +126,24 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   async function list(offset=0){
     if(!active)return;
     const request=++listing,kind=active;
+    const registry=kind==='contracts'&&fromRegistry;
+    const searchKind=registry?'registry_documents':kind;
+    if(kind==='contracts'){
+      sources.children[0].setAttribute('aria-pressed',String(registry));
+      sources.children[1].setAttribute('aria-pressed',String(!registry));
+      filter.placeholder=registry?'Файл, номер или название тендера':prompts.contracts;
+    }
     try{
-      const data=await call('workspace_search',{kind,query:filter.value.trim(),offset,
+      const data=await call('workspace_search',{kind:searchKind,query:filter.value.trim(),offset,
         unique_purchases:true,on_purchases_board:kind==='purchases'});
       if(request!==listing)return;
-      const page=data[kind];
+      const page=data[searchKind];
       if(!offset){rows.replaceChildren();rows.scrollTop=0;}
       rows.querySelector('.more-entities')?.remove();
       if(!page.items.length&&!offset){
-        rows.append(el('div',{class:'note'},filter.value.trim()?'Совпадений нет':empty[kind]));
+        rows.append(el('div',{class:'note'},filter.value.trim()?'Совпадений нет':registry?'В реестре пока нет документов':empty[kind]));
       }
-      for(const item of page.items)rows.append(resultRow(kind,item,()=>activate(kind,item)));
+      for(const item of page.items)rows.append(registry?sourceDocumentRow(item,safeLink):resultRow(kind,item,()=>activate(kind,item)));
       if(page.next_offset!=null)rows.append(btn('Показать ещё',()=>list(page.next_offset),'btn more-entities'));
     }catch(e){if(request===listing)rows.replaceChildren(el('div',{class:'note'},e.message));}
   }
@@ -390,6 +410,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   const chooseFile=()=>el('input',{name:'file',type:'file','aria-label':'Выбрать файл'});
   const tooMany=()=>msg('Выберите один файл для создания документа.');
   async function refreshDocuments(){
+    if(active==='contracts')fromRegistry=false;
     await list();
     if(state.task)await updateLink();
   }
@@ -517,7 +538,13 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     const headline=el('strong',{},item.title||'');
     const links=actions(btn(item.isTender?'Изменить тендер':'Изменить закупку',()=>edit(item)));
     if(openPurchase)links.append(btn(item.isTender?'Тендер':'Закупка',()=>openPurchase(item)));
-    pane.append(headline,links,listBox,more,actions(btn('Добавить документ',()=>addDocument(item))));
+    pane.append(headline,links);
+    if(item.isTender||item.source_key?.startsWith('estore:')){
+      const registry=tenderDocuments(item,{call,link:safeLink,button:btn});
+      pane.append(registry.node);
+      registry.load();
+    }
+    pane.append(listBox,more,actions(btn('Добавить документ',()=>addDocument(item))));
     let all=[];
     async function load(offset=0){
       try {
@@ -534,7 +561,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
             listBox.prepend(el('li',{class:'chosen-file'},link));
           }
         }
-        if(!all.length)listBox.append(el('li',{},'Документов пока нет'));
+        if(!all.length)listBox.append(el('li',{},'Вы ещё не добавляли документы.'));
         more.hidden=page.next_offset==null;
         more.dataset.offset=page.next_offset;
       }catch(error){if(current(pane))warning(error);}

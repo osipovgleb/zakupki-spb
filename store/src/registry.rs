@@ -391,6 +391,45 @@ mod tests {
     }
 
     #[test]
+    fn public_document_search_tracks_the_latest_snapshot_without_copying_attachments() {
+        let mut db = Sqlite::open(":memory:").unwrap();
+        let search = |db: &mut Sqlite, query: &str| {
+            handle(
+                db,
+                "workspace_search",
+                json!({"kind":"registry_documents","query":query}),
+            )
+            .unwrap()["registry_documents"]["items"]
+                .clone()
+        };
+        let mut detail = json!({"id":"97","number":"1234","title":"Бумага",
+            "files":[{"id":"37","version":"a","name":"Счёт.xlsx","url":"https://example.org/37"}]});
+        record(&mut db, "detail", detail.clone(), 1);
+        let key = next(&mut db, "file")["job"].as_i64().unwrap();
+        let original = search(&mut db, "бумага №1234 СЧЕТ");
+        assert_eq!(original[0]["url"], "https://example.org/37");
+        assert!(original[0]["local_id"].is_null());
+        db.registry_file(key, vec![1, 2, 3]).unwrap();
+        let files = search(&mut db, "97");
+        assert_eq!(files[0]["local_id"], key);
+        assert_eq!(files[0]["size_bytes"], 3);
+        assert!(files[0].get("content").is_none());
+        assert_eq!(
+            handle(&mut db, "workspace_search", json!({"kind":"contracts"})).unwrap()["contracts"]
+                ["items"],
+            json!([])
+        );
+        detail["files"][0]["version"] = json!("b");
+        record(&mut db, "detail", detail.clone(), 2);
+        let updated = search(&mut db, "");
+        assert_eq!(updated.as_array().unwrap().len(), 1);
+        assert!(updated[0]["local_id"].is_null());
+        detail["files"] = json!([]);
+        record(&mut db, "detail", detail, 3);
+        assert_eq!(search(&mut db, ""), json!([]));
+    }
+
+    #[test]
     fn automatic_queue_retries_skips_duplicates_and_keeps_public_files_separate() {
         let mut db = Sqlite::open(":memory:").unwrap();
         let row = json!({"id":"97","number":"1234","published":"2026-12-29T21:47","status":"Подача оферт","offer_count":0});

@@ -1,8 +1,15 @@
 // The same Markdown renderer as Kanzo task descriptions. It escapes raw HTML
 // before formatting. Codex also wraps destinations containing spaces in <...>.
 function chatMarkdown(source){
-  return source.replace(/^```[^\n]*\n[\s\S]*?(?:^```[^\n]*|(?![\s\S]))|`[^`\n]*`|\]\(<((?:https?:\/\/|file:\/\/\/)[^<>\n]+)>\)/gim,
-    (match,url)=>url?']('+url.replace(/[ ()]/g,c=>'%'+c.charCodeAt(0).toString(16))+')':match);
+  // Kanzo joins paragraph lines with <br> before detecting bare URLs.
+  // Mark them up first so a link cannot swallow the next line or punctuation.
+  return source.replace(/^```[^\n]*\n[\s\S]*?(?:^```[^\n]*|(?![\s\S]))|`[^`\n]*`|\]\(<((?:https?:\/\/|file:\/\/\/)[^<>\n]+)>\)|\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)|(?<![^\s(])(https?:\/\/[^\s<>()\[\]]+)/gim,
+    (match,url,bare)=>{
+      if(url)return ']('+url.replace(/[ ()]/g,c=>'%'+c.charCodeAt(0).toString(16))+')';
+      if(!bare)return match;
+      const href=bare.replace(/[.,;:!?»]+$/u,'');
+      return '['+href+']('+href+')'+bare.slice(href.length);
+    });
 }
 
 function chatMessageBody(m,reveal){
