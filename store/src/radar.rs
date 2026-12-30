@@ -199,7 +199,16 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         let complete = if estimate.is_null() {
             false
         } else {
-            forecast(&serde_json::from_value(estimate.clone())?, 0)?["profit_kopecks"].is_number()
+            let estimate: Estimate = serde_json::from_value(estimate.clone())?;
+            if let Some(max) = old["max_sum"].as_str() {
+                // Registry amounts have two fractional digits (registry::parse::money).
+                let ceiling = max.replace('.', "").parse::<u64>()?;
+                ensure!(
+                    estimate.bid_kopecks <= ceiling,
+                    bad("Цена оферты выше начальной цены лота")
+                );
+            }
+            forecast(&estimate, 0)?["profit_kopecks"].is_number()
         };
         ensure!(
             change.phase != Phase::Ready || complete,

@@ -544,3 +544,34 @@ fn multiple_boards_share_purchase_but_not_task_or_contract_stage() {
         .is_err()
     );
 }
+
+#[test]
+fn first_page_cannot_replace_complete_feed_and_offer_cannot_exceed_ceiling() {
+    let mut db = db();
+    let full = json!({"total":2,"rows":[{"id":"123"},{"id":"456"}]});
+    handle(&mut db, "feed_replace", full.clone()).unwrap();
+    handle(
+        &mut db,
+        "feed_preview",
+        json!({"total":4,"rows":[{"id":"789"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&mut db, "feed_read", json!({})).unwrap()["data"],
+        full
+    );
+    handle(&mut db, "card_save", card()).unwrap();
+    handle(
+        &mut db,
+        "research_enqueue",
+        json!({"profile":"office","id":"123","max_sum":"100.50"}),
+    )
+    .unwrap();
+    let mut change = json!({"profile":"office","id":"123","phase":"ready","revision":1,"note":"Проверено","estimate":{"total":1,"priced":1,"bid_kopecks":10051,"cost_kopecks":10100,"overhead_included":true}});
+    assert!(handle(&mut db, "research_update", change.clone()).is_err());
+    change["estimate"]["bid_kopecks"] = json!(10050);
+    assert_eq!(
+        handle(&mut db, "research_update", change).unwrap()["forecast"]["profit_kopecks"],
+        -50
+    );
+}

@@ -3,6 +3,8 @@
 // It uses capabilities, never a version number or source-code replacements.
 (() => {
   "use strict";
+  // Preserve the incoming route before Kanzo restores the last project hash.
+  globalThis.ZakazOpenFeed = !globalThis.location?.hash && !globalThis.location?.search;
   const locale = globalThis.ZakazLocale;
   if (!locale) return;
   document.documentElement.lang = "ru";

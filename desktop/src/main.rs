@@ -69,7 +69,7 @@ fn launch() -> Result<()> {
             match id {
                 "board" | "purchases" | "contracts" | "suppliers" | "prices" => {
                     let page = if id == "board" {
-                        String::new()
+                        "?section=board".to_owned()
                     } else {
                         format!("?section={id}")
                     };

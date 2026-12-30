@@ -137,6 +137,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
       }else status.textContent='Целевая рентабельность затрат '+config.target+'% · Сроки по Москве';
       const hash=JSON.stringify([fresh.refreshed,fresh.revision,Math.floor(Date.now()/60000),records.map(r=>[r.profile,r.id,r.revision,r.links.length])]);
       if(!dragging&&(force||hash!==previous||newSnapshot)){
+        if(previous&&hash!==previous&&records.length&&!state.task)loadBoard();
         draw();previous=hash;
       }
     }catch(e){
@@ -182,7 +183,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
       const action=record?button(phases[record.phase],()=>inspect(record),'btn tracked'):button('Исследовать',()=>promote(item,true),'btn');
       container.append(el('article',{class:'feed-row'},
         el('div',{},title,el('div',{class:'feed-sub'},item.customer),
-          profit!=null?el('div',{class:'forecast'},'Прибыль '+cents(profit)+' · '+percent(record.forecast.roi)):null),
+          profit!=null?el('div',{class:record.forecast.roi>=record.forecast.target?'forecast':'urgent'},'Прогноз '+cents(profit)+' · '+percent(record.forecast.roi)):null),
         el('strong',{},money(item.max_sum)),el('div',{},local(deadline,true),
           el('div',{class:left<180?'urgent':'feed-sub'},left<60?left+' мин':left<1440?Math.floor(left/60)+' ч '+left%60+' мин':Math.floor(left/1440)+' дн.')),
         el('span',{},item.offer_count??'—'),action));
@@ -216,10 +217,11 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
     try{
       const record=await call(investigate?'research_enqueue':'feed_save',{profile:supplier.value,id:r.id,from_feed:true});
       reload(true);
+      await loadBoard();
       if(!here(box))return;
       if(record.kanzo_warning||record.routing_warnings)toast(record.kanzo_warning||record.routing_warnings.join(' · '));
       if(investigate)return launch(record);
-      dialog.close();await loadBoard();
+      dialog.close();
       if(record.task){leave();await openTask(record.task);}else toast('Закупка сохранена');
     }catch(e){if(here(box))msg(e.message);}
     finally{pending.delete(r.id);}
@@ -300,13 +302,14 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
     const box=pane('Исследование');
     box.append(el('p',{},'Загрузка…'));
     try{
-      const r=await call('research_get',key(input));
+      const [r]=await Promise.all([call('research_get',key(input)),loadBoard()]);
       if(!here(box))return;
       const toolbar=actions(button(r.phase==='queued'?'Поручить агенту':'Продолжить с агентом',()=>launch(r),'do'),
         button('Закупка',()=>catalog.edit({...key(r),task:primary(r)})));
       box.replaceChildren(el('small',{},r.supplier+' · '+phases[r.phase]),el('h3',{},r.title));
       if(r.customer)box.append(el('p',{},r.customer));
       box.append(link('Источник ↗',r.url),toolbar);
+      if(r.max_sum)box.append(el('p',{},'Начальная цена '+money(r.max_sum)+(r.deadline?' · до '+local(at(r.deadline),true)+' МСК':'')));
       if(r.estimate)box.append(result(r),el('p',{},'Оферта '+cents(r.estimate.bid_kopecks)+' · Расходы '+cents(r.estimate.cost_kopecks)+' · Позиций '+r.estimate.priced+' из '+r.estimate.total));
       if(r.risks)box.append(el('h4',{class:'urgent'},'Риски'),el('p',{},r.risks));
       if(r.next_action)box.append(el('h4',{},'Следующий шаг'),el('p',{},r.next_action));
@@ -345,7 +348,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
   async function settings(){
     const box=pane('Настройки закупок');
     try{
-      const state=await call('feed_status');
+      const [state]=await Promise.all([call('feed_status'),loadBoard()]);
       if(!here(box))return;
       const interval=el('input',{type:'number',min:0,max:1440,step:1,value:state.minutes,required:true});
       const target=el('input',{type:'number',min:0,max:1000,step:1,value:state.target,required:true});
@@ -391,6 +394,6 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,initial}) {
   edit.after(research);
   research.hidden=edit.hidden;
   new MutationObserver(()=>research.hidden=edit.hidden).observe(edit,{attributes:true,attributeFilter:['hidden']});
-  if(initial)show('feed');
+  if(globalThis.ZakazOpenFeed ?? initial)show('feed');
   return {leave,show};
 }

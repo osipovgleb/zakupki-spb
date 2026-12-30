@@ -69,7 +69,10 @@ async fn fetch_all(g: &Gateway) -> Result<()> {
         }
         if result["next_page"].is_null() {
             // The registry can change during pagination. Keep the coverage counter alongside the snapshot.
-            ensure!(rows.len() as u64 + 50 >= total, "Неполный список реестра");
+            ensure!(
+                rows.len() as u64 >= total,
+                "Во время загрузки состав реестра изменился. Повторите обновление."
+            );
             g.post(
                 STORE,
                 "feed_replace",
