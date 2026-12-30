@@ -87,10 +87,15 @@ impl Gateway {
         self.publish_in(key, "zakupki").await
     }
 
-    pub async fn publish_in(&self, mut key: Value, project: &str) -> Result<Value> {
+    pub async fn publish_in(&self, key: Value, project: &str) -> Result<Value> {
         let _guard = PUBLISH.lock().await;
-        key["project"] = json!(project);
-        let current = self.post(STORE, "link", &key).await?;
+        let current = self
+            .post(
+                STORE,
+                "link",
+                json!({"profile":key["profile"],"id":key["id"],"project":project}),
+            )
+            .await?;
         if let Some(id) = current["task"].as_i64() {
             let check = self
                 .client

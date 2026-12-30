@@ -59,6 +59,14 @@ async fn fetch_all(g: &Gateway) -> Result<()> {
                 rows.push(item.clone());
             }
         }
+        if page == 1 && !result["next_page"].is_null() {
+            g.post(
+                STORE,
+                "feed_preview",
+                json!({"rows":rows,"total":total,"pages":1}),
+            )
+            .await?;
+        }
         if result["next_page"].is_null() {
             // The registry can change during pagination. Keep the coverage counter alongside the snapshot.
             ensure!(rows.len() as u64 + 50 >= total, "Неполный список реестра");

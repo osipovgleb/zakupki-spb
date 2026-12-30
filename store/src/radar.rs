@@ -9,6 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     match op {
+        "feed_preview" => {
+            // Speed up first use only. Never replace a complete result with one page.
+            db.execute(
+                "UPDATE feed SET payload=?1 WHERE refreshed=0",
+                [v.to_string()],
+            )?;
+        }
         "feed_replace" => {
             ensure!(
                 v["rows"].is_array() && v["total"].is_number(),

@@ -139,7 +139,8 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         };
     }
     match op {
-        "feed_status" | "feed_read" | "feed_replace" | "feed_failure" | "feed_configure" => {
+        "feed_preview" | "feed_status" | "feed_read" | "feed_replace" | "feed_failure"
+        | "feed_configure" => {
             return repo.feed(op, body);
         }
         "research_get" | "research_board" | "research_update" | "research_enqueue" => {
