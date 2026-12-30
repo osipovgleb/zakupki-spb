@@ -16,6 +16,10 @@ pub fn router() -> Router<Db> {
     Router::new()
         .route("/files", post(upload))
         .route("/files/{document}", get(download))
+        .route(
+            "/registry/files/{document}",
+            get(registry_download).post(registry_upload),
+        )
         .layer(DefaultBodyLimit::max(DOCUMENT_MAX_BYTES))
 }
 
@@ -81,9 +85,39 @@ async fn download(
         repo.document(key, document)
     })
     .await;
+    attachment(
+        document,
+        result.map_err(anyhow::Error::from).and_then(|r| r),
+    )
+}
+
+async fn registry_upload(State(db): State<Db>, Path(job): Path<i64>, body: Bytes) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let mut repo = db.lock().map_err(|_| anyhow::anyhow!("storage lock"))?;
+        repo.registry_file(job, body.to_vec())
+    })
+    .await;
     match result {
-        Ok(Ok((filename, bytes))) => {
+        Ok(Ok(())) => StatusCode::CREATED.into_response(),
+        Ok(Err(e)) => failure(e),
+        Err(e) => failure(e.into()),
+    }
+}
+
+async fn registry_download(State(db): State<Db>, Path(job): Path<i64>) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let repo = db.lock().map_err(|_| anyhow::anyhow!("storage lock"))?;
+        repo.read_registry_file(job)
+    })
+    .await;
+    attachment(job, result.map_err(anyhow::Error::from).and_then(|r| r))
+}
+
+fn attachment(document: i64, result: Result<(String, Vec<u8>)>) -> Response {
+    match result {
+        Ok((filename, bytes)) => {
             let encoded: String = filename
+                .replace(['/', '\\'], "_")
                 .bytes()
                 .map(|b| {
                     if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
@@ -107,7 +141,6 @@ async fn download(
                 .body(Body::from(bytes))
                 .unwrap()
         }
-        Ok(Err(error)) => failure(error),
-        Err(error) => failure(error.into()),
+        Err(error) => failure(error),
     }
 }

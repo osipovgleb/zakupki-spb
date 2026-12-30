@@ -9,6 +9,10 @@ const context = vm.createContext({Intl, Date});
 vm.runInContext(readFileSync(resolve(__dirname, '../src/i18n/ru.js'), 'utf8'), context);
 const locale = context.ZakazLocale;
 const has = key => Object.prototype.hasOwnProperty.call(locale.messages, key);
+test('board navigation and saved filter cards use the workspace labels',()=>{
+  assert.equal(locale.tr('All projects'),'Все доски');
+  assert.match(readFileSync(resolve(__dirname,'../src/ui.js'),'utf8'),/id="add-view"[^>]*>Карточка</);
+});
 
 test('Russian counts include teens, compound numbers, zero and decimals', () => {
   for (const [n, expected] of [[0, '0 задач'], [1, '1 задача'], [2, '2 задачи'], [5, '5 задач'], [11, '11 задач'], [14, '14 задач'], [21, '21 задача'], [22, '22 задачи'], [101, '101 задача'], [1.5, '1,5 задачи']]) {

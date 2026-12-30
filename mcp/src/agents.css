@@ -59,3 +59,44 @@
 .chat-line.event {color:var(--muted);font-size:13px}
 .chat-line.error {color:var(--danger)}
 @media(max-width:700px){aside>.agent-nav{display:inline-flex;width:auto}}
+#purchase-dialog:has(.agent-pane) {width:min(740px,94vw)}
+#purchase-dialog:has(.agent-reply) {width:min(820px,94vw)}
+#purchase-dialog .agent-pane [hidden] {display:none!important}
+#purchase-dialog .agent-pane .entity-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0}
+.agent-pair,.model-grid,.capabilities {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.model-grid {grid-template-columns:1.35fr 1fr 1fr}
+.model-grid label,.model-grid select {min-width:0}
+#purchase-dialog .agent-pane .model-footer,.agent-pane .delegation {display:flex;gap:10px;align-items:center}
+#purchase-dialog .agent-pane .model-footer {justify-content:flex-end;margin:6px 0}
+#purchase-dialog .agent-pane .model-footer p {margin:0 auto 0 0}
+#purchase-dialog .agent-pane .model-footer button:not(.do){color:var(--link);background:none;padding:6px 0}
+#purchase-dialog .agent-pane .delegation label {display:flex;flex-direction:row;margin:0}
+#purchase-dialog .agent-pane .delegation input {width:110px}
+#purchase-dialog .agent-pane .delegation select {width:auto;padding:7px}
+#purchase-dialog .agent-pane .agent-options:not(.capabilities) {margin-top:10px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+#purchase-dialog .agent-pane .agent-options details {margin:0}
+#purchase-dialog .agent-pane .agent-options details[open]{flex-basis:100%}
+#purchase-dialog .agent-pane .capabilities label {margin:7px 0}
+#purchase-dialog .agent-pane textarea{resize:vertical;line-height:1.45}
+#purchase-dialog .agent-pane [role=status]:empty{margin:0}
+#purchase-dialog .plan-row {border-top:1px solid var(--border);padding:14px 0 0}
+.plan-row small {display:block;color:var(--muted);margin:5px 0;font-size:13px}
+.plan-row p,.agent-entry p {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.agent-reply {max-height:43vh;scrollbar-gutter:stable}
+.chat-line a {color:var(--link);text-decoration:underline}
+@media(max-width:610px){
+  .agent-pair,.model-grid,.capabilities{grid-template-columns:1fr}
+  #purchase-dialog .agent-pane .model-footer {flex-wrap:wrap}
+}
+
+#purchase-dialog .agent-pane .chat-line.user details {margin-top:4px}
+#purchase-dialog .chat-line.user summary {color:var(--text);font-size:14px}
+.brief-title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.settings-pane.data-settings {padding-bottom:0}
+.data-settings .cleanup-list {display:grid;gap:2px}
+.data-settings .cleanup-list .setting {display:flex;align-items:center;gap:10px;cursor:pointer;padding:6px 0}
+.cleanup-list .setting .text {flex:1}
+.cleanup-list .setting small {color:var(--muted);font-variant-numeric:tabular-nums}
+.data-settings .cleanup-footer {position:sticky;bottom:0;background:var(--panel);padding:12px 0;border-top:1px solid var(--border);font-size:13px}
+.data-settings .cleanup-confirm {margin-top:10px;background:var(--danger);color:#fff}
+.data-settings button:disabled {cursor:default;opacity:.55}

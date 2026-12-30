@@ -5,6 +5,7 @@
   "use strict";
   // Preserve the incoming route before Kanzo restores the last project hash.
   globalThis.ZakazOpenFeed = !globalThis.location?.hash && !globalThis.location?.search;
+  globalThis.ZakazOpenResearch = /^#all\/(?:\d+\/)?research$/.test(globalThis.location?.hash);
   const locale = globalThis.ZakazLocale;
   if (!locale) return;
   document.documentElement.lang = "ru";

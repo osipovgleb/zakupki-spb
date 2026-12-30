@@ -1,0 +1,302 @@
+//! Persistent work for public registry data. The single MCP worker pulls one
+//! pending job at a time. A crash before commit leaves the same job pending.
+use super::{Fault, Snapshot, bad, sqlite::read_many, valid_key};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+pub(super) fn observe(db: &Connection, event: &Snapshot) -> Result<()> {
+    let id = &event.id;
+    let data = &event.data;
+    if event.kind == "summary" {
+        if data["status"] != "Подача оферт" {
+            return Ok(());
+        }
+        let published = data["published"].as_str().unwrap_or_default();
+        db.execute(
+            "INSERT OR IGNORE INTO registry_jobs(purchase,kind,published) VALUES(?1,'detail',?2)",
+            params![id, published],
+        )?;
+        if let Some(n) = data["offer_count"].as_i64() {
+            // A new bid count invalidates just the offers page.
+            db.execute(
+                "INSERT INTO registry_jobs(purchase,kind,published,offer_count,pending)
+                VALUES(?1,'offers',?2,?3,?3>0)
+                ON CONFLICT(purchase,kind,remote_id,version) DO UPDATE SET
+                pending=1,offer_count=?3,retry_at=0,error=NULL WHERE offer_count IS NOT ?3",
+                params![id, published, n],
+            )?;
+        }
+        return Ok(());
+    }
+    db.execute(
+        "INSERT INTO registry_jobs(purchase,kind,checked_at,pending)
+        VALUES(?1,?2,?3,0) ON CONFLICT(purchase,kind,remote_id,version)
+        DO UPDATE SET checked_at=?3,pending=0,error=NULL,retry_at=0",
+        params![id, event.kind, event.observed_at],
+    )?;
+    if event.kind == "detail" {
+        db.execute(
+            "UPDATE registry_jobs SET active=0 WHERE purchase=?1 AND kind='file'",
+            [id],
+        )?;
+        for file in data["files"].as_array().into_iter().flatten() {
+            let Some(remote) = file["id"].as_str() else {
+                continue;
+            };
+            ensure!(
+                !remote.is_empty()
+                    && remote.len() <= 18
+                    && remote.bytes().all(|c| c.is_ascii_digit()),
+                bad("Неверный ID файла")
+            );
+            let name = file["name"].as_str().unwrap_or_default();
+            let version = file["version"].as_str().unwrap_or_default();
+            db.execute("INSERT INTO registry_jobs(purchase,kind,remote_id,version,filename,published)
+                SELECT ?1,'file',?2,?3,?4,published FROM registry_jobs WHERE purchase=?1 AND kind='detail'
+                ON CONFLICT(purchase,kind,remote_id,version) DO UPDATE SET
+                active=1,filename=?4,retry_at=0",
+                params![id,remote,version,name])?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn save_file(db: &Connection, job: i64, bytes: Vec<u8>) -> Result<()> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= common::DOCUMENT_MAX_BYTES,
+        bad("Проверьте размер файла")
+    );
+    let updated = db.execute(
+        "UPDATE registry_jobs SET pending=0,error=NULL,retry_at=0,
+        checked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+        WHERE seq=?1 AND kind='file' AND pending=1 AND active=1",
+        [job],
+    )?;
+    ensure!(updated == 1, Fault::Conflict);
+    db.execute(
+        "INSERT INTO registry_files(job,content) VALUES(?1,?2)",
+        params![job, bytes],
+    )?;
+    Ok(())
+}
+
+fn cached(db: &Connection, id: &str) -> Result<Value> {
+    ensure!(valid_key(id), bad("Неверный ID закупки"));
+    let mut result = json!({"id":id});
+    for kind in ["summary", "detail", "offers"] {
+        let row = db
+            .query_row(
+                "SELECT seq,observed_at,body FROM snapshots WHERE purchase=?1 AND kind=?2
+            ORDER BY seq DESC LIMIT 1",
+                params![id, kind],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((seq, observed_at, body)) = row {
+            result[kind] = serde_json::from_str(&body)?;
+            result[kind]["revision"] = json!(seq);
+            result[kind]["observed_at"] = json!(observed_at);
+        }
+    }
+    let jobs = read_many(
+        db,
+        "SELECT json_object('kind',kind,'checked_at',checked_at,'pending',pending,'error',error)
+        FROM registry_jobs WHERE purchase=?1 AND kind!='file'",
+        [id],
+    )?;
+    for job in jobs {
+        let kind = job["kind"].as_str().unwrap();
+        result["sync"][kind] = job.clone();
+    }
+    if let Some(files) = result
+        .get_mut("detail")
+        .and_then(|d| d["files"].as_array_mut())
+    {
+        for file in files {
+            let local=db.query_row("SELECT j.seq,length(f.content),j.error FROM registry_jobs j
+                LEFT JOIN registry_files f ON j.seq=f.job
+                WHERE j.purchase=?1 AND j.kind='file' AND j.remote_id=?2 AND j.version=?3 AND j.active=1",
+                params![id,file["id"].as_str(),file["version"].as_str()],|r|
+                Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
+            if let Some((job, size, error)) = local {
+                if let Some(size) = size {
+                    file["local_id"] = json!(job);
+                    file["size_bytes"] = json!(size);
+                }
+                if let Some(error) = error {
+                    file["error"] = json!(error);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn command(db: &Connection, op: &str, data: Value) -> Result<Value> {
+    match op {
+        "detail_cached" => cached(db, data["id"].as_str().unwrap_or_default()),
+        "registry_next" => {
+            let row = db
+                .query_row(
+                    "SELECT json_object('job',seq,'id',purchase,'kind',kind,'remote_id',remote_id)
+                FROM registry_jobs WHERE pending=1 AND active=1 AND retry_at<=unixepoch()
+                ORDER BY (kind=?1) DESC,published DESC,seq LIMIT 1",
+                    [data["prefer"].as_str()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            Ok(serde_json::from_str(row.as_deref().unwrap_or("null"))?)
+        }
+        "registry_failure" => {
+            db.execute("UPDATE registry_jobs SET retry_at=unixepoch()+CASE WHEN error IS NULL THEN 60 ELSE 900 END,
+                error=?2 WHERE seq=?1 AND pending=1",
+                params![data["job"].as_i64(),data["message"].as_str()])?;
+            Ok(json!({"ok":true}))
+        }
+        "registry_progress" => {
+            let rows=read_many(db,"SELECT json_object('kind',kind,'total',count(*),'ready',sum(pending=0),'failed',sum(error IS NOT NULL))
+                FROM registry_jobs WHERE active=1 AND (kind!='offers' OR offer_count>0)
+                AND purchase IN (SELECT json_extract(value,'$.id') FROM feed,json_each(feed.payload,'$.rows'))
+                GROUP BY kind",[])?;
+            let mut progress = json!({});
+            for row in rows {
+                let kind = row["kind"].as_str().unwrap().to_owned();
+                progress[kind] = row;
+            }
+            Ok(progress)
+        }
+        _ => Err(Fault::Missing.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Repository, handle, sqlite::Sqlite};
+    use serde_json::{Value, json};
+
+    fn record(db: &mut Sqlite, kind: &str, row: Value, second: u8) {
+        let time = format!("2026-12-30T01:00:{second:02}Z");
+        handle(
+            db,
+            "observe",
+            json!({"kind":kind,"rows":[row],"observed_at":time}),
+        )
+        .unwrap();
+    }
+    fn next(db: &mut Sqlite, prefer: &str) -> Value {
+        handle(db, "registry_next", json!({"prefer":prefer})).unwrap()
+    }
+    fn read(db: &mut Sqlite) -> Value {
+        handle(db, "detail_cached", json!({"id":"97"})).unwrap()
+    }
+
+    #[test]
+    fn automatic_queue_retries_skips_duplicates_and_keeps_public_files_separate() {
+        let mut db = Sqlite::open(":memory:").unwrap();
+        let row = json!({"id":"97","number":"1234","published":"2026-12-29T21:47","status":"Подача оферт","offer_count":0});
+        record(&mut db, "summary", row.clone(), 1);
+        handle(&mut db, "feed_replace", json!({"rows":[row],"total":1})).unwrap();
+        let job = next(&mut db, "detail");
+        assert_eq!(job["id"], "97");
+        assert_eq!(job["kind"], "detail");
+        assert!(read(&mut db)["detail"].is_null());
+        handle(
+            &mut db,
+            "registry_failure",
+            json!({"job":job["job"],"message":"Обрыв"}),
+        )
+        .unwrap();
+        assert!(next(&mut db, "detail").is_null());
+        assert_eq!(read(&mut db)["sync"]["detail"]["error"], "Обрыв");
+
+        let mut detail = json!({"id":"97","number":"1234","items":[{"name":"Линия"}],"files":[{"id":"37","version":"a","name":"Контракт.pdf"}]});
+        record(&mut db, "detail", detail.clone(), 2);
+        let file = next(&mut db, "file");
+        assert_eq!(file["remote_id"], "37");
+        assert!(
+            db.registry_file(job["job"].as_i64().unwrap(), vec![1])
+                .is_err()
+        );
+        let key = file["job"].as_i64().unwrap();
+        db.registry_file(key, vec![1, 2, 3]).unwrap();
+        assert_eq!(
+            db.read_registry_file(key).unwrap(),
+            ("Контракт.pdf".into(), vec![1, 2, 3])
+        );
+        record(&mut db, "summary", row.clone(), 3);
+        record(&mut db, "detail", detail.clone(), 4);
+        assert!(next(&mut db, "file").is_null());
+        let copy = read(&mut db);
+        assert_eq!(copy["detail"]["files"][0]["local_id"], key);
+        assert_eq!(copy["detail"]["observed_at"], "2026-12-30T01:00:02Z");
+        assert_eq!(copy["sync"]["detail"]["checked_at"], "2026-12-30T01:00:04Z");
+        assert!(copy["sync"]["detail"]["error"].is_null());
+        assert_eq!(
+            handle(&mut db, "profiles", json!({})).unwrap()["items"],
+            json!([])
+        );
+
+        detail["files"][0]["version"] = json!("b");
+        record(&mut db, "detail", detail, 5);
+        assert_ne!(next(&mut db, "file")["job"], key);
+        assert!(read(&mut db)["detail"]["files"][0]["local_id"].is_null());
+        let progress = handle(&mut db, "registry_progress", json!({})).unwrap();
+        assert_eq!(progress["file"]["total"], 1);
+        assert_eq!(progress["file"]["ready"], 0);
+        assert_eq!(progress["detail"]["ready"], 1);
+        let mut bid = row;
+        bid["offer_count"] = json!(1);
+        record(&mut db, "summary", bid.clone(), 6);
+        assert_eq!(next(&mut db, "offers")["kind"], "offers");
+        record(&mut db, "offers", json!({"id":"97","offers_on_page":1}), 7);
+        record(&mut db, "summary", bid, 8);
+        assert_eq!(next(&mut db, "offers")["kind"], "file");
+    }
+
+    #[test]
+    fn upgrade_backfills_the_feed_and_resume_keeps_unfinished_jobs() {
+        let path =
+            std::env::temp_dir().join(format!("zakaz-backfill-{}.sqlite", std::process::id()));
+        let old = rusqlite::Connection::open(&path).unwrap();
+        for sql in [
+            include_str!("../migrations/001.sql"),
+            include_str!("../migrations/002.sql"),
+            include_str!("../migrations/003.sql"),
+            include_str!("../migrations/004.sql"),
+            include_str!("../migrations/005.sql"),
+            include_str!("../migrations/006.sql"),
+            include_str!("../migrations/007.sql"),
+        ] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute(
+            "UPDATE feed SET payload=?1",
+            [json!({"rows":[{"id":"97","offer_count":1}],"total":1}).to_string()],
+        )
+        .unwrap();
+        drop(old);
+        {
+            let mut db = Sqlite::open(path.to_str().unwrap()).unwrap();
+            assert_eq!(next(&mut db, "detail")["id"], "97");
+            record(
+                &mut db,
+                "detail",
+                json!({"id":"97","items":[{"name":"Линия"}],"files":[]}),
+                1,
+            );
+        }
+        {
+            let mut db = Sqlite::open(path.to_str().unwrap()).unwrap();
+            assert_eq!(next(&mut db, "detail")["kind"], "offers");
+            assert_eq!(read(&mut db)["detail"]["items"][0]["name"], "Линия");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}

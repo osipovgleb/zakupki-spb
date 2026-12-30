@@ -6,9 +6,9 @@ use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, param
 use serde_json::{Value, json};
 use std::time::Duration;
 
-pub struct Sqlite(Connection);
+pub struct Sqlite(pub(super) Connection);
 
-fn read_many(c: &Connection, sql: &str, params: impl Params) -> Result<Vec<Value>> {
+pub(super) fn read_many(c: &Connection, sql: &str, params: impl Params) -> Result<Vec<Value>> {
     let mut stmt = c.prepare(sql)?;
     let mut rows = stmt.query(params)?;
     let mut result = vec![];
@@ -35,7 +35,7 @@ impl Sqlite {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=5).contains(&version),
+            (0..=9).contains(&version),
             "Unsupported database version {version}"
         );
         if version == 0 {
@@ -63,6 +63,28 @@ impl Sqlite {
             tx.execute_batch(include_str!("../migrations/005.sql"))?;
             tx.commit()?;
         }
+        if version < 6 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/006.sql"))?;
+            tx.commit()?;
+        }
+        if version < 7 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/007.sql"))?;
+            tx.commit()?;
+        }
+        if version < 8 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/008.sql"))?;
+            tx.commit()?;
+        }
+        if version < 9 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/009.sql"))?;
+            tx.commit()?;
+        }
+        // Workers live in the parent desktop process, never across application restarts.
+        db.execute("UPDATE chats SET phase='error' WHERE phase='working'", [])?;
         Ok(Self(db))
     }
     fn exists(&self, profile: &str) -> Result<()> {
@@ -79,10 +101,91 @@ impl Sqlite {
 }
 
 impl Repository for Sqlite {
+    fn registry(&self, op: &str, data: Value) -> Result<Value> {
+        super::registry::command(&self.0, op, data)
+    }
+    fn registry_file(&mut self, job: i64, bytes: Vec<u8>) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::registry::save_file(&tx, job, bytes)?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn read_registry_file(&self, job: i64) -> Result<(String, Vec<u8>)> {
+        self.0.query_row("SELECT j.filename,f.content FROM registry_files f JOIN registry_jobs j ON f.job=j.seq WHERE f.job=?1", [job], |r| Ok((r.get(0)?,r.get(1)?)))
+            .optional()?.ok_or_else(||Fault::MissingDocument.into())
+    }
+    fn inventory(&self) -> Result<Value> {
+        super::cleanup::inventory(&self.0)
+    }
+    fn team(&self, op: &str, data: Value) -> Result<Value> {
+        super::team::execute(&self.0,op,data)
+    }
+    fn schedules(&mut self, operation: super::schedules::Operation) -> Result<Value> {
+        super::schedules::execute(&mut self.0, operation)
+    }
+    fn work(&mut self, op: &str, data: Value) -> Result<Value> {
+        if op == "work_board" {
+            let moves = read_many(
+                &self.0,
+                "SELECT json_object('key',item,'state',state,'revision',revision,'changed',changed) FROM work_state",
+                [],
+            )?;
+            let links = read_many(
+                &self.0,
+                "SELECT json_object('task',task,'profile',profile,'id',purchase,'project',project) FROM kanzo_links",
+                [],
+            )?;
+            return Ok(json!({"moves":moves,"links":links}));
+        }
+        let item = data["key"]
+            .as_str()
+            .filter(|id| {
+                id.len() <= 256
+                    && ["task:", "purchase:", "chat:"]
+                        .iter()
+                        .any(|prefix| id.starts_with(prefix))
+            })
+            .ok_or_else(|| super::bad("Выберите поручение"))?;
+        let state = data["state"]
+            .as_str()
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "draft" | "working" | "question" | "ready" | "error" | "pass" | "auto"
+                )
+            })
+            .ok_or_else(|| super::bad("Выберите колонку"))?;
+        let revision = data["revision"]
+            .as_u64()
+            .filter(|r| *r < u32::MAX as u64)
+            .ok_or(Fault::Conflict)?;
+        let n = if revision == 0 {
+            self.0.execute("INSERT INTO work_state VALUES(?1,?2,1,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT DO NOTHING",params![item,state])?
+        } else {
+            self.0.execute("UPDATE work_state SET state=?2,revision=revision+1,changed=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE item=?1 AND revision=?3",params![item,state,revision as u32])?
+        };
+        ensure!(n == 1, Fault::Conflict);
+        Ok(json!({"revision":revision+1}))
+    }
     fn chats(&mut self, operation: super::chats::Operation) -> Result<Value> {
         use super::chats::Operation;
-        const COLUMNS: &str = "json_object('thread',thread,'agent',agent,'revision',revision,'task',task,'model',model,'subject',subject,'updated_at',updated_at)";
+        const COLUMNS: &str = "json_object('phase',phase,'thread',thread,'agent',agent,'revision',revision,'task',task,'model',model,'options',json(options),'subject',subject,'updated_at',updated_at)";
         match operation {
+            Operation::Overview => {
+                let items = read_many(
+                    &self.0,
+                    &format!("SELECT {COLUMNS} FROM chats ORDER BY updated_at DESC,rowid DESC"),
+                    [],
+                )?;
+                Ok(json!({"items":items}))
+            }
+            Operation::Finish { thread, phase } => {
+                let n=self.0.execute("UPDATE chats SET phase=?2, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",params![thread,phase])?;
+                ensure!(n == 1, super::bad("Чат не найден"));
+                Ok(json!({}))
+            }
             Operation::List { task, offset } => {
                 let items = read_many(
                     &self.0,
@@ -115,13 +218,14 @@ impl Repository for Sqlite {
                 revision,
                 task,
                 model,
+                options,
                 message,
             } => {
                 let tx = self
                     .0
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let subject: String = message.chars().take(120).collect();
-                let inserted=tx.execute("INSERT INTO chats(thread,agent,revision,task,model,subject) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",params![thread,agent,revision,task,model,subject])?;
+                let inserted=tx.execute("INSERT INTO chats(thread,agent,revision,task,model,subject,options,phase) VALUES (?1,?2,?3,?4,?5,?6,?7,'working') ON CONFLICT DO NOTHING",params![thread,agent,revision,task,model,subject,serde_json::to_string(&options)?])?;
                 ensure!(inserted == 1, Fault::Conflict);
                 tx.execute(
                     "INSERT INTO chat_messages(thread,role,message) VALUES(?1,'user',?2)",
@@ -138,7 +242,7 @@ impl Repository for Sqlite {
                 let tx = self
                     .0
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let count=tx.execute("UPDATE chats SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",[&thread])?;
+                let count=tx.execute("UPDATE chats SET phase=CASE WHEN ?2='user' THEN 'working' ELSE phase END, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",params![thread,role])?;
                 ensure!(count == 1, super::bad("Чат не найден"));
                 tx.execute(
                     "INSERT INTO chat_messages(thread,role,message) VALUES(?1,?2,?3)",
@@ -319,6 +423,7 @@ impl Repository for Sqlite {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for e in events {
+            super::registry::observe(&tx, &e)?;
             let body = serde_json::to_string(&e.data)?;
             tx.execute("INSERT INTO snapshots(purchase,kind,observed_at,body)
               SELECT ?1,?2,?3,?4 WHERE ?4 IS NOT (SELECT body FROM snapshots WHERE purchase=?1 AND kind=?2 ORDER BY seq DESC LIMIT 1)",

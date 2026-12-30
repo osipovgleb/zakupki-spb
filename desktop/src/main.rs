@@ -1,6 +1,8 @@
 mod account;
 mod agents;
+mod cleanup;
 mod codex;
+mod schedules;
 mod services;
 
 use anyhow::Result;
@@ -18,7 +20,8 @@ fn external(url: &Url) {
 }
 
 fn launch() -> Result<()> {
-    let mut supervisor = Some(services::Supervisor::start()?);
+    let supervisor = services::Supervisor::start()?;
+    *services::SUPERVISOR.lock().unwrap() = Some(supervisor);
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![agents::agent_bridge])
         .menu(|app| {
@@ -102,7 +105,7 @@ fn launch() -> Result<()> {
         .setup(|app| {
             let home = Url::parse(services::URL)?;
             let origin = home.origin();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
                 .title("Закупки Петербурга")
                 .inner_size(1290., 820.)
                 .min_inner_size(830., 560.)
@@ -120,6 +123,7 @@ fn launch() -> Result<()> {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            schedules::start(main);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -130,7 +134,7 @@ fn launch() -> Result<()> {
         })
         .build(tauri::generate_context!())?;
     app.run(move |app, event| match event {
-        RunEvent::Exit => drop(supervisor.take()),
+        RunEvent::Exit => drop(services::SUPERVISOR.lock().unwrap().take()),
         RunEvent::Reopen { .. } => {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

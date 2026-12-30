@@ -51,11 +51,37 @@ if [[ ${ZAKAZ_CHECK_REGISTRY:-0} == 1 ]]; then
   call_tool search '{"filters":{"inn":"7802942961"}}' | jq -e '{rows:(.rows|length), fetched:.fetched_utc}'
 fi
 call_tool role_save '{"name":"Снабжение","prompt":"Проверь сроки","revision":0}' | jq -e '.revision==1'
+call_tool agent_save '{"name":"Снабжение","role":"Снабжение","prompt":"Проверь цены","skills":[],"knowledge":"Склад","model":"test","options":{"speed":"priority","effort":"low","web":false},"revision":0}' | jq -e '.revision==1'
+for op in chat schedule; do
+  [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/workspace/$op" -H "Origin: $url" -H 'Content-Type: application/json' -d '{}') == 404 ]]
+done
 call_tool view_save '{"name":"В работе","query":"status:doing","revision":0}' | jq -e '.revision==1'
 stop_app
 : > "$testhome/state"
 start_app
 call_tool roles | jq -e '.items[0].prompt=="Проверь сроки"'
+call_tool agent_get '{"name":"Снабжение","revision":1}' | jq -e '.options.speed=="priority" and .options.subagents and .options.web==false and .knowledge=="Склад"'
 call_tool views | jq -e '.items[0].query=="status:doing"'
 stop_app
-echo "OK: app lifecycle, authorization, database persistence, Kanzo and MCP"
+# Only the disposable test home is ever passed to offline data management.
+[[ "$testhome" == "$PWD/.local/native/smoke."* && -f "$db/zakupki.sqlite3" ]]
+HOME="$testhome" "$bin/zakupki-store" --clear-local <<'JSON'
+{"keys":["agents"],"stamp":1}
+JSON
+[[ -s "$db/backup-1/zakupki.sqlite3" ]]
+: > "$testhome/state"
+start_app
+call_tool agents | jq -e '.items==[]'
+call_tool roles | jq -e '.items[0].name=="Снабжение"'
+stop_app
+HOME="$testhome" "$bin/zakupki-store" --clear-local <<'JSON'
+{"keys":["schedules","chats","agents","roles","files","work","projects","views","research","documents","cards","prices","feedback","profiles","registry","rules"],"stamp":2}
+JSON
+[[ -s "$db/backup-2/zakupki.sqlite3" && -d "$db/backup-2/kanzo" ]]
+: > "$testhome/state"
+start_app
+call_tool roles | jq -e '.items==[]'
+call_tool views | jq -e '.items==[]'
+call_tool kanzo_board | jq -e '.tasks==[]'
+stop_app
+echo "OK: app lifecycle, authorization, database persistence, cleanup, Kanzo and MCP"

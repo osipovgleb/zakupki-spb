@@ -14,7 +14,7 @@
     "New task (n)": "Новая задача (n)",
     "New task": "Новая задача",
     "Settings": "Настройки",
-    "All projects": "Все проекты",
+    "All projects": "Все доски",
     "Projects": "Проекты",
     "Project": "Проект",
     "Filter board": "Фильтр доски",

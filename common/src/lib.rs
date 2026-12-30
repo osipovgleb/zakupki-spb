@@ -299,6 +299,18 @@ pub struct Page {
     pub offset: u32,
 }
 
+#[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct NotesSearch {
+    /// Literal words in the note. Empty lists available notes.
+    pub query: String,
+    /// Include shared notes plus this supplier's notes.
+    pub profile: Option<String>,
+    /// With profile, include only this purchase and unlinked notes.
+    pub id: Option<String>,
+    pub offset: u32,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
@@ -317,10 +329,49 @@ pub struct Skill {
     pub instructions: String,
 }
 
-/// An existing role is also a valid agent. Both use the same revision counter.
+/// Codex settings pinned to an agent and copied to its new conversations.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentOptions {
+    /// Empty means the selected model's default.
+    pub effort: String,
+    pub speed: String,
+    pub web: bool,
+    pub shell: bool,
+    pub documents: bool,
+    /// Let Codex decide if a task benefits from delegation.
+    pub subagents: bool,
+}
+impl Default for AgentOptions {
+    fn default() -> Self {
+        Self {
+            effort: String::new(),
+            speed: String::new(),
+            web: true,
+            shell: true,
+            documents: true,
+            subagents: true,
+        }
+    }
+}
+impl AgentOptions {
+    pub fn valid(&self) -> bool {
+        [&self.effort, &self.speed].into_iter().all(|x| {
+            x.len() <= 64
+                && x.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+    }
+}
+
+/// The prompt is an editable copy of the source role, not a live reference.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub options: AgentOptions,
     pub name: String,
     pub prompt: String,
     pub skills: Vec<Skill>,

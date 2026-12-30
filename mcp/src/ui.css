@@ -1,3 +1,8 @@
+#list-tools{flex-wrap:wrap}
+#list-tools .pick{background:var(--field);border-radius:99px;align-items:center;max-width:100%}
+#list-tools .pick span{position:static;transform:none;padding-left:12px}
+#list-tools .pick select:is(#list-sort,#list-group){padding-left:8px;min-width:0}
+@media(max-width:1350px){#list-tools .pick span{display:none}#list-tools .pick select:is(#list-sort,#list-group){padding-left:12px}}
 #purchase-bar,#task-tools,#purchase-views,#purchase-dialog .p-head {display:flex;align-items:center;gap:6px}
 #purchase-bar {padding:5px 22px 13px;overflow:auto;flex-shrink:0}
 #purchase-bar span {height:16px;border-left:1px solid var(--border);margin:0 5px}

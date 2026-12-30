@@ -68,3 +68,47 @@ body:has(main.show-radar) #nav a.active:not(:hover){background:transparent}
  aside:not(.collapsed){overflow-y:auto}
  aside .nav{flex-shrink:0;min-height:145px}
 }
+#radar .work-board{grid-template-columns:repeat(6,minmax(154px,1fr));gap:9px}
+#radar .work-board h2{font-size:13px;gap:5px;white-space:normal;line-height:1.3;min-height:52px;height:52px;box-sizing:border-box;padding-block:6px}
+#radar .work-board .research-card{width:100%}
+#radar .work-board .r-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}
+#radar .work-board .phase-dot{flex-shrink:0}
+[data-phase=working] .phase-dot{border-color:var(--link)}
+[data-phase=question] .phase-dot{border-color:var(--waits)}
+[data-phase=error] .phase-dot{border-color:var(--danger)}
+[data-phase=pass] .phase-dot{background:var(--faint)}
+#radar .work-link,#radar .working-label{color:var(--link);margin-top:10px;cursor:pointer}
+#radar .work-empty{color:var(--muted);font-size:12px;padding:10px 0;text-align:center}
+#radar [hidden]{display:none!important}
+
+/* Fixed boards stay above the scrolling project list, even on a fresh install. */
+#pinned-boards{flex:none;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--border);position:sticky;top:0;z-index:1;background:var(--sidebar)}
+#pinned-boards>div{display:flex;align-items:center;gap:6px;padding:1px 10px 6px;color:var(--muted);font-size:12px}
+#pinned-boards>div svg{width:14px;height:14px}
+#pinned-boards small{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#pinned-boards [aria-current=page]{background:var(--active)}
+body:has(main.show-research) #nav a.active:not(:hover){background:transparent}
+#research-tools,#research-note{display:flex;gap:8px;align-items:center;padding:0 22px 8px;flex-wrap:wrap;font-size:13px}
+#research-tools select{font:inherit;color:var(--text);background:var(--field);border:0;border-radius:8px;padding:7px 10px;max-width:190px}
+#research-tools .btn,#research-note .btn{font-size:13px}
+#research-tools .primary{margin-left:auto}
+main.show-research #new-task{color:var(--text);background:var(--field)}
+main.show-research #new-task:hover{background:var(--active)}
+#research-note{color:var(--muted)}
+#research-tools[hidden],#research-note[hidden],#radar[hidden]{display:none!important}
+.card .research-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px}
+.card .research-meta small,.card .radar-math small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.card .radar-math small{display:block;margin-top:3px}
+.card .research-phase{display:inline-flex;align-items:center;gap:5px;color:var(--text);background:var(--field);border:0;border-radius:8px;padding:4px 7px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
+.card .research-phase:hover{background:var(--active)}
+.card .urgent{color:var(--waits)}
+#task-tools .btn{background:var(--field);color:var(--text);border-radius:8px}
+@media(min-width:701px){
+ .rail #pinned-boards>div,.rail #pinned-boards small{display:none}
+}
+@media(max-width:700px){
+ #pinned-boards{display:flex;padding:0;margin:0;overflow:auto;border:0}
+ #pinned-boards>div{display:none}
+ #pinned-boards button{width:auto}
+ #research-tools,#research-note{padding-inline:10px}
+}

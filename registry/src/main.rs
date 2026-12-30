@@ -4,13 +4,13 @@ mod search;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::{SecondsFormat, Utc};
-use common::{Id, Pick, Search, Term, runtime};
+use common::{DOCUMENT_MAX_BYTES, Id, Pick, Search, Term, runtime};
 use parse::{Query, SITE, digits};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -34,19 +34,19 @@ fn validate_text(s: &str) -> Result<()> {
 }
 
 impl Site {
-    async fn get(&self, path: &str, params: &Query) -> Result<(String, String)> {
+    async fn request(&self, path: &str, params: &Query, seconds: u64) -> Result<reqwest::Response> {
         let req = self
             .client
             .get(format!("{SITE}/{path}"))
             .query(params)
+            .timeout(Duration::from_secs(seconds))
             .build()?;
-        let source = req.url().to_string();
         {
             let mut next = self.next_request.lock().await;
             sleep_until(*next).await;
             *next = Instant::now() + Duration::from_secs(1);
         }
-        let mut res = self
+        let res = self
             .client
             .execute(req)
             .await
@@ -56,21 +56,47 @@ impl Site {
             "Реестр вернул HTTP {}",
             res.status()
         );
-        let mut bytes = vec![];
-        while let Some(b) = res.chunk().await.context("Ответ реестра обрывается")?
-        {
-            ensure!(
-                bytes.len() + b.len() <= 16 * 1024 * 1024,
-                "Ответ реестра больше 16 МиБ"
-            );
-            bytes.extend_from_slice(&b);
+        Ok(res)
+    }
+    async fn get(&self, path: &str, params: &Query) -> Result<(String, String)> {
+        // A reset on page two must not discard an entire feed refresh. Retry
+        // this GET once through the same limiter, never join partial bodies.
+        match self.get_once(path, params).await {
+            Err(e) if e.is::<reqwest::Error>() => self.get_once(path, params).await,
+            result => result,
         }
+    }
+    async fn get_once(&self, path: &str, params: &Query) -> Result<(String, String)> {
+        let res = self.request(path, params, 25).await?;
+        let source = res.url().to_string();
+        let bytes = read_body(res, 16 * 1024 * 1024).await?;
         Ok((
             source,
             String::from_utf8(bytes)?
                 .trim_start_matches('\u{feff}')
                 .to_string(),
         ))
+    }
+    async fn file(&self, id: &str) -> Result<Vec<u8>> {
+        ensure!(digits(id) && id.len() <= 18, "Неверный номер документа");
+        let path = format!("procedures/file/download/procedure-document/{id}");
+        // Large scans can take longer than an HTML page. The MCP timeout is 100s.
+        let res = self.request(&path, &Query::new(), 90).await?;
+        ensure!(
+            res.headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| s.starts_with("attachment"))
+                && !res
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.starts_with("text/html")),
+            "Реестр не вернул вложение"
+        );
+        let bytes = read_body(res, DOCUMENT_MAX_BYTES).await?;
+        ensure!(!bytes.is_empty(), "Пустой документ");
+        Ok(bytes)
     }
     async fn single(&self, id: String, offers: bool) -> Result<Value> {
         if !digits(&id) || id.len() > 18 || id.starts_with('0') {
@@ -97,6 +123,27 @@ impl Site {
             .get("mte/classifier/selector/category-search", &params)
             .await?;
         Ok(sourced(parse::categories(&body)?, source))
+    }
+}
+
+async fn read_body(mut res: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    while let Some(b) = res.chunk().await.context("Ответ реестра обрывается")?
+    {
+        ensure!(
+            bytes.len() + b.len() <= limit,
+            "Ответ реестра больше {} МиБ",
+            limit / 1024 / 1024
+        );
+        bytes.extend_from_slice(&b);
+    }
+    Ok(bytes)
+}
+
+async fn file(State(site): State<Site>, Path(id): Path<String>) -> Response {
+    match site.file(&id).await {
+        Ok(bytes) => bytes.into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     }
 }
 
@@ -158,6 +205,7 @@ async fn main() -> Result<()> {
         next_request: Arc::new(Mutex::new(Instant::now())),
     };
     let app=Router::new()
+        .route("/files/{id}",get(file))
         .route("/v1/validate",post(|Json(p):Json<Pick>|async move{reply(search::validate(p)).await}))
         .route("/v1/search",post(|State(s):State<Site>,Json(p):Json<Search>|async move{reply(s.search(p)).await}))
         .route("/v1/pick",post(|State(s):State<Site>,Json(p):Json<Pick>|async move{reply(s.pick(p)).await}))

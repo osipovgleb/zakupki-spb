@@ -23,7 +23,7 @@
   };
   const bar = node('section','');
   bar.id = 'purchase-bar';
-  bar.innerHTML = '<button id="all-purchases">Все</button><div id="purchase-views"></div><button id="add-view">Вид</button><button id="new-purchase">Закупка</button>';
+  bar.innerHTML = '<button id="all-purchases">Все</button><div id="purchase-views"></div><button id="add-view" title="Создать карточку фильтра">Карточка</button><button id="new-purchase">Закупка</button>';
   document.querySelector('main header').after(bar);
   for(const id of ['add-view','new-purchase'])byId(id).prepend(icon('plus'));
   const actions = node('div','');
@@ -75,13 +75,13 @@
   }
   byId('all-purchases').onclick = () => apply('');
   byId('add-view').onclick=()=>{
-    open('Сохранённые виды');
+    open('Карточки фильтров');
     const items=prefs.views;
     body.innerHTML='<label>Выбрать<select id="pref-choose"></select></label><label>Название<input id="pref-name" maxlength="80"></label>'+
       '<label>Фильтр Kanzo<input id="pref-value" placeholder="tag:выборгский tag:нет-цены"></label><p>Несколько условий через пробел действуют одновременно.</p>'+
       '<button class="do" id="pref-save">Сохранить</button>';
     const choose=byId('pref-choose');
-    choose.add(new Option('＋ Создать вид',''));
+    choose.add(new Option('＋ Создать карточку',''));
     for(const item of items)choose.add(new Option(item.name,item.name));
     const current=()=>items.find(v=>v.name===choose.value);
     choose.onchange=()=>{

@@ -18,6 +18,7 @@ pub fn router(gateway: Gateway) -> Router {
         .route("/contracts/list", get(list))
         .route("/contracts/upload", post(upload))
         .route("/contracts/file/{document}", get(download))
+        .route("/registry/files/{document}", get(registry_download))
         .route(
             "/workspace/documents.js",
             get(|| async {
@@ -98,11 +99,24 @@ async fn download(
     Path(document): Path<i64>,
     Query(key): Query<CardKey>,
 ) -> Response {
+    serve_file(authenticated(
+        g.client
+            .get(format!("{STORE}/files/{document}"))
+            .query(&key),
+    ))
+    .await
+}
+
+async fn registry_download(State(g): State<Gateway>, Path(document): Path<i64>) -> Response {
+    serve_file(authenticated(
+        g.client.get(format!("{STORE}/registry/files/{document}")),
+    ))
+    .await
+}
+
+async fn serve_file(request: anyhow::Result<reqwest::RequestBuilder>) -> Response {
     let result = async {
-        let response = authenticated(g.client.get(format!("{STORE}/files/{document}")))?
-            .query(&key)
-            .send()
-            .await?;
+        let response = request?.send().await?;
         let status = response.status();
         let mut builder = Response::builder().status(status);
         for name in [

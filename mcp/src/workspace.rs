@@ -19,6 +19,14 @@ pub fn router(g: Gateway) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     concat!(
+                        include_str!("work.js"),
+                        "\n",
+                        include_str!("portraits.js"),
+                        "\n",
+                        include_str!("team.js"),
+                        "\n",
+                        include_str!("registry.js"),
+                        "\n",
                         include_str!("radar.js"),
                         "\n",
                         include_str!("catalog.js"),
@@ -40,11 +48,15 @@ pub fn router(g: Gateway) -> Router {
                     concat!(
                         include_str!("radar.css"),
                         "\n",
+                        include_str!("registry.css"),
+                        "\n",
                         include_str!("ui.css"),
                         "\n",
                         include_str!("catalog.css"),
                         "\n",
-                        include_str!("agents.css")
+                        include_str!("agents.css"),
+                        "\n",
+                        include_str!("team.css")
                     ),
                 )
             }),
@@ -103,8 +115,15 @@ async fn command(
         | "research_enqueue" | "research_get" | "research_board" | "research_update"
         | "project_link" => crate::radar::command(&g, &op, v).await,
         "settings" => g.settings().await,
-        "pick" => g.dispatch("pick", v).await,
-        "agents" | "agent_get" | "agent_save" => g.post(STORE, &op, v).await,
+        "pick" | "detail_cached" => g.dispatch(&op, v).await,
+        "detail_refresh" => crate::registry::refresh(&g, v).await,
+        "registry_progress" => g.post(STORE, "registry_progress", json!({})).await,
+        "notes_board" | "note_save" | "note_delete" | "visit_summary" | "visit_read"
+            if !common::runtime::DESKTOP => g.post(STORE,&op,v).await,
+        "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply"
+        | "work_board" | "work_move" | "agents" | "agent_get" | "agent_save" => {
+            g.post(STORE, &op, v).await
+        }
         "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents" => {
             g.post(STORE, &op, v).await
         }

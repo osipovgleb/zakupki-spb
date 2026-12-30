@@ -184,6 +184,54 @@ pub fn list(html: &str, params: &Query) -> Result<Page> {
     })
 }
 
+// Read the visible value, not the hidden form controls. In particular, both
+// checked and unchecked requirements have a final input with value="1".
+fn detail_sections(doc: &Html) -> Vec<Value> {
+    let sections = selector(
+        "#procedure-purchase-element, #procedure-customer-element, \
+         #procedure-contact-element, #procedure-relatedContract-element",
+    );
+    let groups = selector(".form-group:not(.mte-form-hidden)");
+    let mut result = Vec::new();
+    for section in doc.select(&sections) {
+        let Ok(title) = cell(section, "legend") else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        for group in section.select(&groups) {
+            // The summary and delivery block already show these fields.
+            if matches!(
+                group
+                    .attr("id")
+                    .and_then(|s| s.strip_prefix("procedure-purchase-")),
+                Some(
+                    "status-element"
+                        | "reestrNumber-element"
+                        | "procedureLotSubject-element"
+                        | "procedureLotDescription-element"
+                        | "procedureTotalPrice-element"
+                        | "offerDateEnd-element"
+                        | "supplyPlace-element"
+                        | "supplyPeriod-element"
+                        | "plannedExecutionDateTime-element"
+                )
+            ) {
+                continue;
+            }
+            let (Ok(label), Ok(value)) = (cell(group, "label"), cell(group, ".formInfo")) else {
+                continue;
+            };
+            if !label.is_empty() && !value.is_empty() {
+                fields.push(json!({"label":label.trim_end_matches(':'),"value":value}));
+            }
+        }
+        if !fields.is_empty() {
+            result.push(json!({"title":title,"fields":fields}));
+        }
+    }
+    result
+}
+
 pub fn detail(html: &str) -> Result<Value> {
     let doc = Html::parse_document(html);
     let mut purchase = HashMap::new();
@@ -248,9 +296,19 @@ pub fn detail(html: &str) -> Result<Value> {
             };
             dest.extend(td.text().map(str::trim).filter(|s| !s.is_empty()));
         }
-        items.push(json!({"name":required("name")?.trim(),"quantity":required("amount")?,"unit":required("okeiLocal")?,
-            "unit_price":money(required("price")?)?,"sum":money(required("priceTotal")?)?,
+        // Unit-price contracts explicitly omit the total column when the
+        // quantity is unknown. A missing cell in a regular lot is still an error.
+        let quantity = required("amount")?;
+        let sum = if quantity.trim() == "Не определено" && !headers.contains(&"priceTotal")
+        {
+            None
+        } else {
+            Some(money(required("priceTotal")?)?)
+        };
+        items.push(json!({"name":required("name")?.trim(),"quantity":quantity,"unit":required("okeiLocal")?,
+            "unit_price":money(required("price")?)?,"sum":sum,
             "okpd2":data.get("okpd2"),"kkn":data.get("categoryCodeV2"),"ktru":data.get("ktruCode"),
+            "mnn":data.get("mnnCode"),"requirements":data.get("textRequirements"),
             "characteristics":characteristics,"restrictions":restrictions}));
     }
     ensure!(
@@ -258,23 +316,35 @@ pub fn detail(html: &str) -> Result<Value> {
         "Карточка или позиции не найдены"
     );
     let mut files = vec![];
-    for a in doc.select(&selector("#documents a[href]")) {
-        if let Some(id) = a
-            .attr("href")
-            .and_then(|s| {
-                s.strip_prefix("/electronicshop/procedures/file/download/procedure-document/")
-            })
-            .map(|s| s.trim_end_matches('/'))
-            .filter(|s| digits(s))
-        {
-            files.push(json!({"name":text(a),"url":format!("{SITE}/procedures/file/download/procedure-document/{id}")}));
+    for row in doc.select(&selector("#documents tr")) {
+        let title = cell(row, ".formInfo").unwrap_or_default();
+        // The site's file token is opaque. A replacement at the same URL
+        // must not reuse the bytes of a previous version.
+        let version = row
+            .select(&selector("input[name$='[file][hash]']"))
+            .next()
+            .and_then(|e| e.attr("value"))
+            .unwrap_or_default();
+        for a in row.select(&selector("a[href]")) {
+            if let Some(id) = a
+                .attr("href")
+                .and_then(|s| {
+                    s.strip_prefix("/electronicshop/procedures/file/download/procedure-document/")
+                })
+                .map(|s| s.trim_end_matches('/'))
+                .filter(|s| digits(s) && s.len() <= 18)
+            {
+                files.push(json!({"id":id,"name":text(a),"title":title,"version":version,"url":format!("{SITE}/procedures/file/download/procedure-document/{id}")}));
+            }
         }
     }
     Ok(
         json!({"number":read("reestrNumber")?,"title":read("procedureLotSubject")?,"status":read("status")?,
         "max_sum":money(read("procedureTotalPrice")?)?,"deadline":stamp(&date(read("offerDateEnd")?)?),
         "delivery_place":purchase.get("supplyPlace"),"delivery_period":purchase.get("supplyPeriod"),
-        "description":purchase.get("procedureLotDescription"),"items":items,"files":files}),
+        "contract_deadline":purchase.get("plannedExecutionDateTime"),
+        "description":purchase.get("procedureLotDescription"),"items":items,"files":files,
+        "sections":detail_sections(&doc)}),
     )
 }
 
@@ -364,6 +434,69 @@ mod tests {
         for bad in ["NaN", "1.333", "-1", "12.", "99999999999999999999"] {
             assert!(money(bad).is_err())
         }
+    }
+    #[test]
+    fn purchase_sections_only_include_visible_extra_fields() {
+        let doc = Html::parse_document(
+            r#"
+            <fieldset id="procedure-purchase-element"><legend>Условия</legend>
+              <div class="form-group" id="procedure-purchase-supplyPlace-element">
+                <label>Поставка</label><div class="formInfo">Улица</div>
+              </div>
+              <div class="form-group"><label>Требование:</label>
+                <div class="formInfo">не установлен<input type="hidden" value="0">
+                  <input type="checkbox" value="1"></div>
+              </div>
+              <div class="form-group mte-form-hidden"><label>ID</label><div class="formInfo">123</div></div>
+            </fieldset>
+            <fieldset id="procedure-customer-element"><legend>Заказчик</legend>
+              <div class="form-group"><label>Название</label><div class="formInfo"><a>Школа № 1</a></div></div>
+            </fieldset>
+            <fieldset id="procedure-contact-element"><legend>Контакты</legend>
+              <div class="form-group"><label>Факс</label><div class="formInfo"> </div></div>
+              <div class="form-group"><label>Почта</label><div class="formInfo">info@example.org</div></div>
+            </fieldset>
+            <fieldset id="procedure-relatedContract-element"><legend>Контракт</legend></fieldset>"#,
+        );
+        assert_eq!(
+            detail_sections(&doc),
+            vec![
+                json!({"title":"Условия","fields":[{"label":"Требование","value":"не установлен"}]}),
+                json!({"title":"Заказчик","fields":[{"label":"Название","value":"Школа № 1"}]}),
+                json!({"title":"Контакты","fields":[{"label":"Почта","value":"info@example.org"}]}),
+            ]
+        );
+    }
+    #[test]
+    fn variable_volume_keeps_unit_prices_and_public_attachments() {
+        let html = r#"
+            <input name="procedure[purchase][reestrNumber]" value="000123">
+            <input name="procedure[purchase][status]" value="Подача оферт">
+            <input name="procedure[purchase][procedureLotSubject]" value="Билеты">
+            <input name="procedure[purchase][procedureTotalPrice]" value="600 000.00">
+            <input name="procedure[purchase][offerDateEnd]" value="30.12.2026 21:47">
+            <input name="procedure[purchase][plannedExecutionDateTime]" value="31.12.2027">
+            <table id="items"><tr><th class="price">Цена</th></tr>
+              <tr class="lotItem"><td>
+                <input name="procedure[lotItems][items][0][name]" value="Обмен">
+                <input name="procedure[lotItems][items][0][amount]" value="Не определено">
+                <input name="procedure[lotItems][items][0][okeiLocal]" value="усл. ед.">
+                <input name="procedure[lotItems][items][0][price]" value="630.00">
+              </td></tr>
+            </table>
+            <table id="documents"><tr><td class="formInfo">Проект</td>
+              <td><input name="procedure[procedureDocuments][documents][0][file][hash]" value="token">
+              <a href="/electronicshop/procedures/file/download/procedure-document/122">Проект.pdf</a>
+              <a href="https://example.org/other">Другое</a></td></tr></table>"#;
+        let data = detail(html).unwrap();
+        assert_eq!(data["contract_deadline"], "31.12.2027");
+        assert_eq!(data["items"][0]["unit_price"], "630.00");
+        assert!(data["items"][0]["sum"].is_null());
+        assert_eq!(data["files"].as_array().unwrap().len(), 1);
+        assert_eq!(data["files"][0]["version"], "token");
+        assert_eq!(data["files"][0]["id"], "122");
+        assert_eq!(data["files"][0]["title"], "Проект");
+        assert!(detail(&html.replace("Не определено", "3")).is_err());
     }
     #[test]
     fn confirmed_empty_not_a_failed_response() {

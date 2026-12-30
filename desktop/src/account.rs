@@ -92,20 +92,77 @@ impl Server {
     }
 }
 
+fn model_info(m: &Value) -> Option<Value> {
+    let name = m["model"]
+        .as_str()
+        .filter(|s| !s.is_empty() && m["hidden"] != true)?;
+    let efforts: Vec<_> = m["supportedReasoningEfforts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["reasoningEffort"].as_str())
+        .collect();
+    let mut tiers: Vec<_> = m["serviceTiers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["id"].is_string())
+        .map(|t| json!({"id":t["id"],"name":t["name"]}))
+        .collect();
+    if tiers.is_empty() {
+        for id in m["additionalSpeedTiers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            tiers.push(json!({"id":if id=="fast" {"priority"}else{id},"name":id}));
+        }
+    }
+    Some(
+        json!({"id":name,"default":m["isDefault"]==true,"efforts":efforts,"speeds":tiers,
+        "effort":m["defaultReasoningEffort"],"speed":m["defaultServiceTier"],
+        "subagents":m["multiAgentVersion"]!="disabled"}),
+    )
+}
+
+pub fn catalog(server: &mut Server) -> Result<Vec<Value>> {
+    let mut models = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = Value::Null;
+    loop {
+        let list = server.request(
+            3,
+            "model/list",
+            json!({"cursor":cursor,"includeHidden":false}),
+        )?;
+        models.extend(
+            list["data"]
+                .as_array()
+                .context("Нет списка моделей Codex")?
+                .iter()
+                .filter_map(model_info),
+        );
+        let Some(next) = list["nextCursor"].as_str().filter(|x| !x.is_empty()) else {
+            break;
+        };
+        ensure!(
+            seen.insert(next.to_owned()),
+            "Codex повторил страницу списка моделей"
+        );
+        cursor = json!(next);
+    }
+    ensure!(!models.is_empty(), "В Codex нет доступных моделей");
+    models.sort_by_key(|m| m["default"] != true);
+    Ok(models)
+}
+
 pub fn status() -> Result<Value> {
     let mut server = Server::connect()?;
     if !server.signed_in()? {
         return Ok(json!({"signedIn":false}));
     }
-    let list = server.request(3, "model/list", json!({}))?;
-    let mut models = list["data"]
-        .as_array()
-        .context("Codex не вернул список моделей")?
-        .clone();
-    models.sort_by_key(|m| m["isDefault"] != true);
-    let ids: Vec<_> = models.iter().filter_map(|m| m["model"].as_str()).collect();
-    ensure!(!ids.is_empty(), "В Codex нет доступных моделей");
-    Ok(json!({"signedIn":true,"models":ids}))
+    Ok(json!({"signedIn":true,"models":catalog(&mut server)?}))
 }
 
 pub fn login(window: &tauri::WebviewWindow) -> Result<()> {
@@ -160,10 +217,18 @@ pub fn login(window: &tauri::WebviewWindow) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn keeps_dynamic_efforts_and_speed_identifiers() {
+        let m=model_info(&json!({"model":"test","supportedReasoningEfforts":[{"reasoningEffort":"future"}],"serviceTiers":[{"id":"priority","name":"Fast"}],"multiAgentVersion":"disabled"})).unwrap();
+        assert_eq!(m["efforts"][0], "future");
+        assert_eq!(m["speeds"][0]["id"], "priority");
+        assert_eq!(m["subagents"], false);
+        assert!(model_info(&json!({"model":"old","hidden":true})).is_none());
+    }
+    #[test]
     #[ignore = "reads local Codex login state and model list, no turn"]
     fn local_account() -> Result<()> {
         let state = status()?;
-        assert!(state["signedIn"] == false || state["models"][0].is_string());
+        assert!(state["signedIn"] == false || state["models"][0]["id"].is_string());
         assert!(state.get("account").is_none());
         Ok(())
     }

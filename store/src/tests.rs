@@ -465,18 +465,19 @@ fn workspace_search_paginates_after_matching() {
 }
 
 #[test]
-fn agents_upgrade_roles_without_leaking_or_losing_notes() {
+fn agents_copy_roles_without_leaking_or_losing_notes() {
     let mut db = db();
     let role = json!({"name":"Эксперт","revision":0,"prompt":"Проверь"});
     handle(&mut db, "role_save", role).unwrap();
-    let mut agent = handle(&mut db, "agent_get", json!({"name":"Эксперт"})).unwrap();
+    assert!(handle(&mut db, "agent_get", json!({"name":"Эксперт"})).is_err());
+    let mut agent = json!({"role":"Эксперт","name":"Эксперт","revision":0,"prompt":"Проверь","options":{"effort":"high","web":false},"skills":[]});
     assert_eq!(agent["skills"], json!([]));
     agent["skills"] = json!([{"name":"Сроки","instructions":"Сверь даты"}]);
     agent["knowledge"] = json!("Закрытая заметка");
     let saved = handle(&mut db, "agent_save", agent.clone()).unwrap();
-    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["revision"], 1);
     assert!(handle(&mut db, "agent_save", agent).is_err());
-    assert!(handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":1})).is_err());
+    assert!(handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":2})).is_err());
     for op in ["roles", "agents"] {
         assert!(
             !handle(&mut db, op, json!({}))
@@ -488,10 +489,13 @@ fn agents_upgrade_roles_without_leaking_or_losing_notes() {
     let mut role = handle(&mut db, "roles", json!({})).unwrap()["items"][0].take();
     role["prompt"] = json!("Посчитай");
     handle(&mut db, "role_save", role).unwrap();
-    let mut updated = handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":3})).unwrap();
+    let mut updated = handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":1})).unwrap();
     assert_eq!(updated["knowledge"], saved["knowledge"]);
     assert_eq!(updated["skills"], saved["skills"]);
-    assert_eq!(updated["prompt"], "Посчитай");
+    assert_eq!(updated["prompt"], "Проверь");
+    assert_eq!(updated["options"]["effort"], "high");
+    assert_eq!(updated["options"]["web"], false);
+    assert_eq!(updated["options"]["subagents"], true);
     updated["skills"]
         .as_array_mut()
         .unwrap()
@@ -503,7 +507,7 @@ fn agents_upgrade_roles_without_leaking_or_losing_notes() {
 fn chat_history_survives_restart_compaction_and_pagination() {
     let path = std::env::temp_dir().join(format!("zakaz-chat-{}.sqlite", std::process::id()));
     let mut db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
-    let chat = json!({"action":"start","thread":"thread-1","agent":"Проверка","revision":2,"task":9,"model":"default","message":"Проверь договор"});
+    let chat = json!({"action":"start","thread":"thread-1","agent":"Проверка","revision":2,"task":9,"model":"default","options":{"effort":"high","shell":false},"message":"Проверь договор"});
     handle(&mut db, "chat", chat.clone()).unwrap();
     assert!(handle(&mut db, "chat", chat).is_err());
     for n in 0..50 {
@@ -525,6 +529,8 @@ fn chat_history_survives_restart_compaction_and_pagination() {
     assert_eq!(list["items"][0]["thread"], "thread-1");
     let page = handle(&mut db, "chat", json!({"action":"get","thread":"thread-1"})).unwrap();
     assert_eq!(page["more"], true);
+    assert_eq!(page["options"]["effort"], "high");
+    assert_eq!(page["options"]["shell"], false);
     assert_eq!(page["messages"][49]["role"], "event");
     let first = handle(
         &mut db,
@@ -650,4 +656,70 @@ fn first_page_cannot_replace_complete_feed_and_offer_cannot_exceed_ceiling() {
         handle(&mut db, "research_update", change).unwrap()["forecast"]["profit_kopecks"],
         -50
     );
+}
+
+#[test]
+fn schedule_claim_is_once_and_pauses_are_persistent() {
+    let mut db = db();
+    let save = json!({"action":"schedule_save","plan":{"name":"По утрам","version":0,"agent":"Проверка","revision":1,"model":"model","options":{"speed":"priority"},"cron":"* * * * *","prompt":"Проверка с инструкциями","request":"Проверка"}});
+    let run = |db: &mut sqlite::Sqlite, data| handle(db, "schedule", data).unwrap();
+    run(&mut db, save.clone());
+    assert!(handle(&mut db, "schedule", save).is_err());
+    let list = run(&mut db, json!({"action":"schedules"}));
+    assert!(list["items"][0].get("prompt").is_none());
+    let claim = json!({"action":"schedule_claim","minute":100000000});
+    let first = run(&mut db, claim.clone());
+    assert_eq!(first["items"][0]["options"]["speed"], "priority");
+    assert_eq!(run(&mut db, claim)["items"], json!([]));
+    run(
+        &mut db,
+        json!({"action":"schedule_toggle","name":"По утрам","version":1,"enabled":false}),
+    );
+    assert_eq!(
+        run(
+            &mut db,
+            json!({"action":"schedule_claim","minute":100000001})
+        )["items"],
+        json!([])
+    );
+    run(
+        &mut db,
+        json!({"action":"schedule_delete","name":"По утрам","version":2}),
+    );
+    assert_eq!(
+        run(&mut db, json!({"action":"schedules"}))["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn work_board_moves_are_versioned_and_chat_state_is_private() {
+    let mut db = db();
+    let movement = json!({"key":"task:3","state":"pass","revision":0});
+    handle(&mut db, "work_move", movement.clone()).unwrap();
+    assert!(handle(&mut db, "work_move", movement).is_err());
+    assert!(
+        handle(
+            &mut db,
+            "work_move",
+            json!({"key":"task:3","state":"deleted","revision":1})
+        )
+        .is_err()
+    );
+    handle(&mut db,"chat",json!({"action":"start","thread":"t","task":3,"agent":"Логист","revision":1,"model":"x","message":"Private subject"})).unwrap();
+    for phase in ["working", "question", "ready", "error"] {
+        if phase != "working" {
+            handle(
+                &mut db,
+                "chat",
+                json!({"action":"finish","thread":"t","phase":phase}),
+            )
+            .unwrap();
+        }
+        let overview = handle(&mut db, "chat", json!({"action":"overview"})).unwrap();
+        assert_eq!(overview["items"][0]["phase"], phase);
+        let public = handle(&mut db, "work_board", json!({})).unwrap();
+        assert_eq!(public["moves"][0]["state"], "pass");
+        assert!(!public.to_string().contains("Private"));
+    }
 }

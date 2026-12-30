@@ -1,0 +1,92 @@
+/* Stay inside Kanzo's main region. Colors, typography, cards and controls use its theme. */
+main.team-active>:not(#team-page),#team-page[hidden],main:not(.show-research)>#team-digest,#team-digest[hidden]{display:none!important}
+body:has(main.team-active) #nav a.active:not(:hover){background:transparent}
+#team-page{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}
+#team-page header{gap:9px;flex-wrap:wrap;padding-bottom:15px}
+#team-page header .catalog-search{max-width:330px;min-width:135px}
+#team-page header input{background:none;border:0;padding:9px 0;width:100%;font:inherit;color:var(--text);outline:none}
+#team-page .btn,#research-tools .ghost{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;font-size:13px}
+#research-tools .ghost{border-radius:10px;background:var(--field);padding:7px 11px;color:var(--text)}
+#research-tools .ghost:hover{background:var(--active)}
+#team-page button:focus-visible,.team-crew:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.agent-nav[aria-current=page]{background:var(--active)}
+.team-scroll{overflow:auto;padding:0 24px 24px;min-height:0}
+.team-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.team-sub,#research-comment-hint{color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.team-sub.active,.team-link,.note-date.due{color:var(--link)}
+#team-page>.team-sub{margin:10px 24px}
+.team-label{display:grid;min-width:0;gap:7px;font-size:13px;color:var(--muted)}
+#team-page .field{padding:10px 12px;min-width:0;max-width:100%;border-radius:10px;font:inherit;font-size:14px;line-height:1.45;color:var(--text)}
+.team-capture{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;padding:0 24px 20px}
+#note-capture{flex:1 1 210px}
+#team-page .team-capture .field{min-height:39px}
+#team-page .team-capture .btn{height:39px}
+.team-checkbox,#purchase-dialog .team-checkbox{display:inline-flex;align-items:center;gap:7px;min-height:39px;font-size:13px;cursor:pointer;white-space:nowrap}
+.team-checkbox input,#purchase-dialog .team-checkbox input{margin:0;width:auto}
+#notes-columns .column.target{box-shadow:inset 0 0 0 2px var(--link)}
+#notes-columns .column{min-width:0}
+#notes-columns .cards{flex:1}
+#notes-columns .cards>.team-sub{padding:10px 8px}
+#notes-columns .card{overflow-wrap:anywhere;font-size:14px;line-height:1.5;display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+#notes-columns .card .team-line{width:100%;gap:6px}
+#notes-columns .card .team-line small{font-size:12px;margin-right:auto}
+#notes-columns .note-title,.team-link,.team-job,.team-crew{color:inherit;text-align:left;background:transparent;border:none;padding:0;line-height:inherit;font:inherit;overflow-wrap:anywhere}
+#notes-columns .note-title{white-space:pre-wrap;width:100%}
+#notes-columns .note-title:hover,.team-link:hover{text-decoration:underline;text-underline-offset:3px}
+#notes-columns .team-link{font-size:12px;color:var(--link);padding:3px 0}
+.note-date{font-size:12px;color:var(--muted);display:flex;gap:5px;align-items:center}
+.note-date svg{height:14px;width:14px}
+.agent-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:12px}
+.card.team-agent{display:flex;flex-direction:column;gap:10px;min-width:0;cursor:default;padding:14px;font-size:14px}
+.card.team-agent:hover{background:var(--card)}
+.card.team-agent .title{font-size:16px;font-weight:600}
+.card.team-agent .team-line{margin-top:auto;padding-top:10px;border-top:1px solid var(--border)}
+.team-agent .team-line .btn{flex:1}
+.agent-stage{display:flex;justify-content:center;align-items:center;background:var(--col);border-radius:10px;position:relative;height:155px}
+.agent-stage::before{content:'';position:absolute;bottom:13px;border-radius:50%;width:78px;height:10px;background:color-mix(in srgb,var(--text) 13%,transparent);filter:blur(4px)}
+.agent-model{height:150px;width:150px;z-index:1}
+.team-job{display:block;font-size:13px;padding:8px;width:100%;border-radius:8px}
+.team-job:hover,.team-crew:hover{background:var(--active)}
+.team-job small{display:block;margin-top:2px;font-size:12px}
+.team-faces{display:inline-flex;align-items:center;flex:none}
+.team-crew{display:flex;align-items:center;gap:7px;border-radius:8px;max-width:100%;margin:8px 0 0;font-size:12px;line-height:1.4}
+.card.row .team-crew{margin:0;max-width:23%}
+.team-caption{min-width:0}
+.team-caption>span,.team-caption small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.team-crew.running small{color:var(--link)}
+.agent-face{width:29px;height:29px;border:1px solid var(--card);border-radius:50%;background:var(--field)}
+.agent-face+.agent-face{margin-left:-7px}
+.team-knowledge{max-width:740px;display:grid;gap:16px}
+.team-knowledge textarea{width:100%;resize:vertical}
+.team-section{border-top:1px solid var(--border);padding-top:18px;display:grid;gap:10px}
+.team-section h2{margin:0;font-size:16px}
+#team-digest{margin:0 22px 10px;padding:9px 12px;border-radius:12px;background:var(--col);font-size:13px;overflow:auto;max-height:28vh;flex-shrink:0}
+#team-digest summary{font-weight:550;cursor:pointer}
+#team-digest summary .count{color:var(--muted);margin-inline:7px 16px}
+#team-digest summary .team-sub{font-weight:400;white-space:pre-wrap}
+#team-digest .team-line{padding-top:6px}
+.visit-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:5px;margin-top:7px}
+.visit-results .team-job{background:var(--card);border:1px solid var(--card-border)}
+.visit-results .team-job:hover{background:var(--card-hover)}
+.team-discussion{margin:12px 0;display:grid;gap:8px}
+#purchase-dialog .team-discussion .entity-actions{margin:0}
+.team-suggestions .team-line{margin-top:6px;align-items:flex-start}
+.team-suggestions .team-line span{flex:1;overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap}
+#research-comment-hint{margin-bottom:7px}
+@media(min-width:701px){
+ aside:not(.rail){overflow-y:auto}
+ aside .nav{flex-shrink:0;min-height:116px}
+}
+@media(max-width:1000px){
+ #team-page .team-capture{gap:8px}
+ .team-capture #note-capture{flex-basis:100%}
+ .card.row .team-crew .team-caption{display:none}
+}
+@media(max-width:700px){
+ #team-page .team-scroll,.team-capture{padding-inline:10px}
+ #team-digest{margin-inline:10px}
+ #team-page .team-capture .team-label{width:100%}
+ #team-page .team-capture .btn{margin-left:auto}
+ #team-page header .catalog-search{order:5;flex-basis:100%;max-width:none}
+ #team-page .field{font-size:16px}
+}

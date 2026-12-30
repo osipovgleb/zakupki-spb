@@ -155,7 +155,28 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         item["history"] = json!(history);
         return Ok(item);
     }
-    let data = if op == "research_enqueue" {
+    let data = if op == "research_reply" {
+        let old=old.ok_or(Fault::Missing)?;
+        let task=v["task"].as_i64().filter(|t| *t>0).ok_or(Fault::Missing)?;
+        let comment=v["comment"].as_i64().filter(|c| *c>0).ok_or_else(||bad("Нет номера комментария"))?;
+        let text=v["text"].as_str().unwrap_or("").trim();
+        ensure!(required(text,12000),bad("Проверьте текст комментария"));
+        ensure!(old["links"].as_array().is_some_and(|links|links.iter().any(|l|l["task"]==task)),Fault::Missing);
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM research_replies WHERE task=?1 AND comment=?2)",params![task,comment],|r| r.get::<_,bool>(0))? {
+            return Ok(json!({"duplicate":true}));
+        }
+        // Read the latest revision in this transaction, even if the agent advanced while the user wrote.
+        let mut data:Value=serde_json::from_str(&tx.query_row("SELECT body FROM research WHERE profile=?1 AND purchase=?2 ORDER BY revision DESC LIMIT 1", params![profile,id], |r| r.get::<_,String>(0))?)?;
+        data["revision"]=json!(old["revision"].as_u64().unwrap_or(0)+1);
+        if old["phase"]=="ready" {data["phase"]=json!("checking");}
+        if old["phase"]=="queued" {data["phase"]=json!("specs");}
+        data["note"]=json!(text);
+        data["comment"]=json!({"task":task,"id":comment});
+        data["used_notes"]=json!([]);
+        data["next_action"]=json!("Учесть комментарий и обновить вывод");
+        tx.execute("UPDATE work_state SET state='auto', revision=revision+1 WHERE item=?1 AND state!='pass'",[format!("purchase:{profile}:{id}")])?;
+        data
+    } else if op == "research_enqueue" {
         if let Some(item) = old {
             return Ok(item);
         }
@@ -172,6 +193,10 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
     } else {
         let old = old.ok_or(Fault::Missing)?;
         let change: ResearchUpdate = serde_json::from_value(v.clone()).map_err(bad)?;
+        ensure!(change.used_notes.len()<=30,bad("Слишком много ссылок на заметки"));
+        for note in &change.used_notes {
+            ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM notes WHERE note=?1 AND private=0 AND (profile IS NULL OR (profile=?2 AND purchase=?3)))",params![note,profile,id],|r|r.get::<_,bool>(0))?,bad("Заметка недоступна этому исследованию"));
+        }
         ensure!(
             old["revision"] == change.revision && change.revision < u32::MAX,
             Fault::Conflict
@@ -217,6 +242,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             )
         );
         json!({"profile":profile,"id":id,"phase":change.phase,"revision":change.revision+1,
+            "used_notes":change.used_notes,
             "note":change.note,"risks":change.risks.as_deref().unwrap_or(old["risks"].as_str().unwrap_or("")),
             "next_action":change.next_action,"estimate":estimate,"deadline":old["deadline"],"customer":old["customer"],"number":old["number"],"max_sum":old["max_sum"]})
     };
@@ -224,6 +250,9 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         "INSERT INTO research(profile,purchase,revision,body) VALUES(?1,?2,?3,?4)",
         params![profile, id, data["revision"].as_i64(), data.to_string()],
     )?;
+    if op=="research_reply" {
+        tx.execute("INSERT INTO research_replies(task,comment,profile,purchase,revision) VALUES(?1,?2,?3,?4,?5)", params![v["task"].as_i64(),v["comment"].as_i64(),profile,id,data["revision"].as_i64()])?;
+    }
     tx.commit()?;
     latest(db, Some(profile), Some(id))?
         .pop()

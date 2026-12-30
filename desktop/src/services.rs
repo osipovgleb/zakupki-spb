@@ -24,6 +24,7 @@ pub fn binary(name: &str) -> Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(name))
 }
 
+pub static SUPERVISOR: std::sync::Mutex<Option<Supervisor>> = std::sync::Mutex::new(None);
 pub struct Supervisor(Child);
 impl Supervisor {
     pub fn start() -> Result<Self> {

@@ -41,6 +41,9 @@ pub struct ResearchUpdate {
     pub next_action: Option<String>,
     /// Cumulative snapshot. Omission preserves the previous estimate.
     pub estimate: Option<Estimate>,
+    /// IDs returned by notes_search that actually contributed to this step.
+    #[serde(default)]
+    pub used_notes: Vec<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

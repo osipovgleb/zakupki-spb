@@ -5,6 +5,11 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Overview,
+    Finish {
+        thread: String,
+        phase: String,
+    },
     List {
         task: Option<i64>,
         #[serde(default)]
@@ -20,6 +25,8 @@ pub enum Operation {
         revision: u32,
         task: Option<i64>,
         model: String,
+        #[serde(default)]
+        options: common::AgentOptions,
         message: String,
     },
     Append {
@@ -31,6 +38,10 @@ pub enum Operation {
 impl Operation {
     pub fn validate(&self) -> Result<()> {
         let valid = match self {
+            Self::Overview => true,
+            Self::Finish { thread, phase } => {
+                valid_key(thread) && matches!(phase.as_str(), "ready" | "question" | "error")
+            }
             Self::List { task, .. } => task.is_none_or(|id| id > 0),
             Self::Get { thread, before } => valid_key(thread) && before.is_none_or(|n| n > 0),
             Self::Start {
@@ -38,12 +49,14 @@ impl Operation {
                 agent,
                 task,
                 model,
+                options,
                 message,
                 ..
             } => {
                 valid_key(thread)
                     && required(agent, 80)
                     && task.is_none_or(|id| id > 0)
+                    && options.valid()
                     && required(model, 180)
                     && required(message, 65536)
             }

@@ -1,9 +1,13 @@
 //! The store process is the only owner of the data volume.
 mod chats;
+mod cleanup;
 mod documents;
 mod lookup;
 mod radar;
+mod registry;
+mod schedules;
 mod sqlite;
+mod team;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
@@ -53,6 +57,13 @@ struct Snapshot {
 /// Implement this boundary with a different adapter for a server deployment.
 /// Mutations with a revision must check it atomically, including concurrent creates.
 trait Repository: Send {
+    fn registry(&self, op: &str, data: Value) -> Result<Value>;
+    fn registry_file(&mut self, job: i64, bytes: Vec<u8>) -> Result<()>;
+    fn read_registry_file(&self, job: i64) -> Result<(String, Vec<u8>)>;
+    fn inventory(&self) -> Result<Value>;
+    fn team(&self, op: &str, data: Value) -> Result<Value>;
+    fn schedules(&mut self, operation: schedules::Operation) -> Result<Value>;
+    fn work(&mut self, op: &str, data: Value) -> Result<Value>;
     fn chats(&mut self, operation: chats::Operation) -> Result<Value>;
     fn feed(&mut self, op: &str, data: Value) -> Result<Value>;
     fn research(&mut self, op: &str, data: Value) -> Result<Value>;
@@ -142,6 +153,16 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         };
     }
     match op {
+        "detail_cached" | "registry_next" | "registry_failure" | "registry_progress" => {
+            return repo.registry(op, body);
+        }
+        "schedule" if runtime::DESKTOP || cfg!(test) => {
+            return repo.schedules(decode!(schedules::Operation));
+        }
+        "cleanup_preview" if runtime::DESKTOP => return repo.inventory(),
+        "knowledge_get" | "knowledge_save" | "notes_search" | "notes_board" | "note_save"
+        | "note_delete" | "visit_summary" | "visit_read" => return repo.team(op,body),
+        "work_board" | "work_move" => return repo.work(op, body),
         "chat" if runtime::DESKTOP || cfg!(test) => {
             let op = decode!(chats::Operation);
             op.validate()?;
@@ -151,7 +172,7 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         | "feed_configure" => {
             return repo.feed(op, body);
         }
-        "research_get" | "research_board" | "research_update" | "research_enqueue" => {
+        "research_get" | "research_board" | "research_update" | "research_enqueue" | "research_reply" => {
             return repo.research(op, body);
         }
         "workspace_search" => {
@@ -162,44 +183,36 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
             );
             return repo.search(q);
         }
-        "roles" | "agents" => {
-            let mut list = repo.settings("role")?;
-            // Do not send all knowledge bases when listing available agents.
+        "roles" => return repo.settings("role"),
+        "agents" => {
+            let mut list = repo.settings("agent")?;
             for item in list["items"].as_array_mut().unwrap() {
-                let mut summary = json!({"name":item["name"], "revision":item["revision"]});
-                if op == "roles" {
-                    summary["prompt"] = item["prompt"].take();
-                    if item["model"].is_string() {
-                        summary["model"] = item["model"].take();
-                    }
-                } else {
-                    summary["skills"] = json!(item["skills"].as_array().map_or(0, Vec::len));
-                    summary["has_knowledge"] =
-                        json!(item["knowledge"].as_str().is_some_and(|s| !s.is_empty()));
-                }
-                *item = summary;
+                *item = json!({"name":item["name"],"revision":item["revision"],"role":item["role"],
+                    "model":item["model"],"options":item["options"],
+                    "skills":item["skills"].as_array().map_or(0, Vec::len),
+                    "has_knowledge":item["knowledge"].as_str().is_some_and(|s| !s.is_empty())});
             }
             return Ok(list);
         }
         "agent_get" => {
             let key = decode!(AgentKey);
-            let mut value = repo
-                .setting("role", &key.name)?
+            let value = repo
+                .setting("agent", &key.name)?
                 .ok_or_else(|| bad("Агент не найден"))?;
             ensure!(
                 key.revision.is_none_or(|v| value["revision"] == v),
                 Fault::Conflict
             );
-            if value["skills"].is_null() {
-                value["skills"] = json!([]);
-                value["knowledge"] = json!("");
-            }
-            return Ok(value);
+            return Ok(json!(serde_json::from_value::<Agent>(value)?));
         }
         "agent_save" => {
             let a = decode!(Agent);
             ensure!(
-                required(&a.name, 80) && required(&a.prompt, 8000) && a.model.len() <= 180,
+                required(&a.name, 80)
+                    && required(&a.prompt, 8000)
+                    && a.model.len() <= 180
+                    && a.role.chars().count() <= 80
+                    && a.options.valid(),
                 bad("Проверьте имя и инструкции агента")
             );
             let mut names = std::collections::HashSet::new();
@@ -217,7 +230,7 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
                 serde_json::to_vec(&data)?.len() <= 56 * 1024,
                 bad("Сократите инструкции и знания агента до 56 КБ")
             );
-            return repo.save_setting("role", data);
+            return repo.save_setting("agent", data);
         }
         "views" => return repo.settings("view"),
         "role_save" => {
@@ -226,24 +239,7 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
                 required(&r.name, 80) && r.model.len() <= 180 && required(&r.prompt, 8000),
                 bad("Проверьте имя и базовый промпт роли")
             );
-            let mut data = json!(r);
-            if r.revision > 0
-                && let Some(mut current) = repo.setting("role", r.name.trim())?
-                && current["skills"].is_array()
-            {
-                data["skills"] = current["skills"].take();
-                data["knowledge"] = current["knowledge"].take();
-            }
-            ensure!(
-                serde_json::to_vec(&data)?.len() <= 56 * 1024,
-                bad("Сократите инструкции агента")
-            );
-            let mut saved = repo.save_setting("role", data)?;
-            if let Some(fields) = saved.as_object_mut() {
-                fields.remove("skills");
-                fields.remove("knowledge");
-            }
-            return Ok(saved);
+            return repo.save_setting("role", json!(r));
         }
         "view_save" => {
             let v = decode!(SavedView);
@@ -400,6 +396,12 @@ async fn request(
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
+    if runtime::DESKTOP && env::args().nth(1).as_deref() == Some("--clear-local") {
+        return cleanup::offline(
+            &runtime::data_dir()?,
+            serde_json::from_reader(std::io::stdin().lock())?,
+        );
+    }
     if env::args().nth(1).as_deref() == Some("health") {
         std::net::TcpStream::connect(if runtime::DESKTOP {
             runtime::STORE_BIND
