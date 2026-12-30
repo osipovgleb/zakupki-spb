@@ -463,3 +463,84 @@ fn workspace_search_paginates_after_matching() {
     assert_eq!(last["prices"]["items"][0]["sku"], "A30");
     assert!(last["prices"]["next_offset"].is_null());
 }
+
+#[test]
+fn feed_keeps_last_snapshot_and_config_during_outage() {
+    let mut db = db();
+    let mut config =
+        json!({"revision":0,"minutes":0,"target":20,"rules":[{"project":"pens","term":"Ручки"}]});
+    assert!(handle(&mut db, "feed_configure", config.clone()).is_ok());
+    assert!(handle(&mut db, "feed_configure", config.clone()).is_err());
+    config["revision"] = json!(1);
+    config["minutes"] = json!(1);
+    assert!(handle(&mut db, "feed_configure", config).is_err());
+    let feed = json!({"total":1,"rows":[{"id":"123"}]});
+    handle(&mut db, "feed_replace", feed.clone()).unwrap();
+    handle(&mut db, "feed_failure", json!({"message":"Нет связи"})).unwrap();
+    let cached = handle(&mut db, "feed_read", json!({})).unwrap();
+    assert_eq!(cached["data"], feed);
+    assert_eq!(cached["due"], 0);
+    assert_eq!(cached["warning"], "Нет связи");
+    assert_eq!(cached["rules"][0]["project"], "pens");
+}
+
+#[test]
+fn multiple_boards_share_purchase_but_not_task_or_contract_stage() {
+    let mut db = db();
+    handle(&mut db, "card_save", card()).unwrap();
+    let key = json!({"profile":"office","id":"123"});
+    for (project, task) in [("zakupki", 3), ("pens", 8)] {
+        let r = handle(
+            &mut db,
+            "link",
+            json!({"profile":"office","id":"123","project":project,"task":task}),
+        )
+        .unwrap();
+        assert_eq!(r["task"], task);
+        assert_eq!(
+            handle(&mut db, "task_context", json!({"task":task})).unwrap()["card"]["id"],
+            "123"
+        );
+    }
+    assert_eq!(handle(&mut db, "link", key.clone()).unwrap()["task"], 3);
+    let purchases = handle(&mut db, "workspace_search", json!({})).unwrap();
+    assert_eq!(purchases["purchases"]["items"].as_array().unwrap().len(), 1);
+    let queue = handle(&mut db, "research_enqueue", key.clone()).unwrap();
+    assert_eq!(queue["links"].as_array().unwrap().len(), 2);
+    let mut update = json!({"profile":"office","id":"123","phase":"pricing","revision":1,"note":"Проверено 6","next_action":"Остальные позиции","risks":"Упаковка","estimate":{"total":62,"priced":6,"bid_kopecks":10800000,"cost_kopecks":2000000,"overhead_included":false}});
+    let partial = handle(&mut db, "research_update", update.clone()).unwrap();
+    assert_eq!(partial["forecast"]["remaining_kopecks"], 7000000);
+    assert!(partial["forecast"]["roi"].is_null());
+    assert!(handle(&mut db, "research_update", update.clone()).is_err());
+    update["revision"] = json!(2);
+    update["phase"] = json!("ready");
+    assert!(handle(&mut db, "research_update", update.clone()).is_err());
+    update["estimate"]["priced"] = json!(62);
+    assert!(handle(&mut db, "research_update", update.clone()).is_err());
+    update["estimate"]["overhead_included"] = json!(true);
+    update["estimate"]["cost_kopecks"] = json!(9000000);
+    update["note"] = json!("Проверено всё");
+    let ready = handle(&mut db, "research_update", update).unwrap();
+    assert_eq!(ready["forecast"]["roi"], 20.0);
+    assert_eq!(ready["forecast"]["profit_kopecks"], 1800000);
+    handle(&mut db, "feed_replace", json!({"rows":[],"total":0})).unwrap();
+    assert_eq!(
+        handle(&mut db, "research_enqueue", key.clone()).unwrap()["phase"],
+        "ready"
+    );
+    let item = handle(&mut db, "research_get", key.clone()).unwrap();
+    assert_eq!(item["history"].as_array().unwrap().len(), 3);
+    assert_eq!(item["history"][1]["risks"], "Упаковка");
+    assert_eq!(
+        handle(&mut db, "card_history", key).unwrap()["items"][0]["stage"],
+        "review"
+    );
+    assert!(
+        handle(
+            &mut db,
+            "research_get",
+            json!({"profile":"other","id":"123"})
+        )
+        .is_err()
+    );
+}

@@ -2,6 +2,7 @@
 mod board;
 mod documents;
 mod kanzo;
+mod radar;
 mod workspace;
 use anyhow::{Result, bail, ensure};
 use axum::routing::get;
@@ -58,6 +59,9 @@ impl Gateway {
 
     async fn dispatch(&self, op: &str, args: Value) -> Result<Value> {
         let (operation, params) = match op {
+            "research_get" | "research_update" | "project_link" => {
+                return radar::research_command(self, op, args).await;
+            }
             "kanzo_board" | "kanzo_task" | "kanzo_update" | "kanzo_publish" => {
                 return self.kanzo(op, args).await;
             }
@@ -120,6 +124,45 @@ impl Gateway {
 
 #[tool_router(server_handler)]
 impl Gateway {
+    #[tool(
+        description = "Текущее исследование и общий журнал во всех проектах. Цены и прогноз отделены от результата договора.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn research_get(&self, Parameters(p): Parameters<CardKey>) -> CallToolResult {
+        self.forward("research_get", p).await
+    }
+    #[tool(
+        description = "Записать этап проверки, найденные источники, риски, следующий шаг и накопительную оценку в копейках. Сначала research_get. В ready только после проверки всех позиций и накладных расходов.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn research_update(
+        &self,
+        Parameters(p): Parameters<research::ResearchUpdate>,
+    ) -> CallToolResult {
+        self.forward("research_update", p).await
+    }
+    #[tool(
+        description = "Связать закупку с существующим проектом Kanzo по просьбе пользователя. У каждой доски свой статус задачи.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn project_link(
+        &self,
+        Parameters(p): Parameters<research::ProjectLink>,
+    ) -> CallToolResult {
+        self.forward("project_link", p).await
+    }
     #[tool(
         description = "Задачи Kanzo с фильтром query, например tag:выборгский -status:done. Включая закрытые задачи.",
         annotations(
@@ -557,6 +600,7 @@ async fn main() -> Result<()> {
     let web = board::router()
         .merge(documents::router(gateway.clone()))
         .merge(workspace::router(gateway.clone()));
+    let worker = gateway.clone();
     let mcp = StreamableHttpService::new(
         move || Ok(gateway.clone()),
         NeverSessionManager::default().into(),
@@ -565,6 +609,7 @@ async fn main() -> Result<()> {
     let api = runtime::internal(axum::Router::new().route_service("/mcp", mcp))?;
     let app = web.merge(api).route("/health", get(|| async { "ok" }));
     let listener = tokio::net::TcpListener::bind(runtime::WEB_BIND).await?;
+    tokio::spawn(radar::watch(worker));
     axum::serve(listener, app).await?;
     Ok(())
 }

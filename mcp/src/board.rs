@@ -70,7 +70,7 @@ pub async fn save(g: &Gateway, v: Value) -> Result<Value> {
     Ok(saved)
 }
 
-async fn ensure_profile(g: &Gateway, key: &str) -> Result<()> {
+pub(super) async fn ensure_profile(g: &Gateway, key: &str) -> Result<()> {
     ensure!(!key.is_empty(), "Выберите список закупок");
     match g.dispatch("profile_get", json!({"profile":key})).await {
         Ok(_) => return Ok(()),

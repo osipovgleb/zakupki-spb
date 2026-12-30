@@ -16,7 +16,7 @@ const PRICES: &str = "
     WHERE ?1 IS NULL OR i.profile=?1 ORDER BY i.profile,i.sku";
 const CURRENT: &str = "
     FROM cards c JOIN profiles p USING(profile)
-    LEFT JOIN kanzo_links l USING(profile,purchase)";
+    LEFT JOIN kanzo_links l ON l.profile=c.profile AND l.purchase=c.purchase AND l.project='zakupki'";
 const LATEST: &str = "
     WHERE (?1 IS NULL OR c.profile=?1) AND c.revision=(
         SELECT max(n.revision) FROM cards n

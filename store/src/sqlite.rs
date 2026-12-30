@@ -1,5 +1,5 @@
 //! SQLite-specific SQL lives here and in migrations/, never in MCP or registry.
-use super::{Fault, Repository, Snapshot};
+use super::{Fault, Repository, Snapshot, radar};
 use anyhow::{Result, ensure};
 use common::*;
 use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, params};
@@ -35,7 +35,7 @@ impl Sqlite {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=3).contains(&version),
+            (0..=4).contains(&version),
             "Unsupported database version {version}"
         );
         if version == 0 {
@@ -51,6 +51,11 @@ impl Sqlite {
         if version < 3 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("../migrations/003.sql"))?;
+            tx.commit()?;
+        }
+        if version < 4 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/004.sql"))?;
             tx.commit()?;
         }
         Ok(Self(db))
@@ -69,6 +74,12 @@ impl Sqlite {
 }
 
 impl Repository for Sqlite {
+    fn feed(&mut self, op: &str, data: Value) -> Result<Value> {
+        radar::feed(&self.0, op, data)
+    }
+    fn research(&mut self, op: &str, data: Value) -> Result<Value> {
+        radar::research(&mut self.0, op, data)
+    }
     fn search(&self, request: WorkspaceSearch) -> Result<Value> {
         super::lookup::search(&self.0, &request)
     }
@@ -95,16 +106,22 @@ impl Repository for Sqlite {
         ensure!(n == 1, Fault::Conflict);
         Ok(body)
     }
-    fn link(&mut self, k: CardKey, task: Option<i64>, previous: Option<i64>) -> Result<Value> {
+    fn link(
+        &mut self,
+        k: CardKey,
+        project: &str,
+        task: Option<i64>,
+        previous: Option<i64>,
+    ) -> Result<Value> {
         if let Some(id) = task {
-            let n=self.0.execute("INSERT INTO kanzo_links(task,profile,purchase) SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM cards WHERE profile=?2 AND purchase=?3) ON CONFLICT(profile,purchase) DO UPDATE SET task=excluded.task WHERE kanzo_links.task=?4",params![id,k.profile,k.id,previous])?;
+            let n=self.0.execute("INSERT INTO kanzo_links(task,profile,purchase,project) SELECT ?1,?2,?3,?5 WHERE EXISTS (SELECT 1 FROM cards WHERE profile=?2 AND purchase=?3) ON CONFLICT(profile,purchase,project) DO UPDATE SET task=excluded.task WHERE kanzo_links.task=?4",params![id,k.profile,k.id,previous,project])?;
             ensure!(n == 1, Fault::Conflict);
         }
         let id = self
             .0
             .query_row(
-                "SELECT task FROM kanzo_links WHERE profile=?1 AND purchase=?2",
-                params![k.profile, k.id],
+                "SELECT task FROM kanzo_links WHERE profile=?1 AND purchase=?2 AND project=?3",
+                params![k.profile, k.id, project],
                 |r| r.get::<_, i64>(0),
             )
             .optional()?;
@@ -290,7 +307,7 @@ impl Repository for Sqlite {
                 'title',(SELECT json_extract(c.body,'$.title') FROM cards c
                     WHERE c.profile=d.profile AND c.purchase=d.purchase ORDER BY c.revision DESC LIMIT 1))
              FROM contract_documents d
-             LEFT JOIN kanzo_links l ON l.profile=d.profile AND l.purchase=d.purchase
+             LEFT JOIN kanzo_links l ON l.profile=d.profile AND l.purchase=d.purchase AND l.project='zakupki'
              WHERE d.profile=?1 AND (?2 IS NULL OR d.purchase=?2)
              ORDER BY d.document DESC LIMIT 101 OFFSET ?3",
             params![q.profile, q.id, q.offset])?;

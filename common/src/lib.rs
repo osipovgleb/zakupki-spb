@@ -1,4 +1,5 @@
 //! Types and local transport settings shared by the three services.
+pub mod research;
 pub mod runtime;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

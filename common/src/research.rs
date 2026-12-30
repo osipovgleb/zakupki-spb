@@ -1,0 +1,53 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Queued,
+    Specs,
+    Pricing,
+    Checking,
+    Ready,
+}
+
+/// Forecast only. Costs are cumulative for priced quantities, including known overheads.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Estimate {
+    pub total: u32,
+    pub priced: u32,
+    /// Proposed offer, not the ceiling. Use integer kopecks.
+    pub bid_kopecks: u64,
+    /// Total for priced quantities plus all costs already accounted for, in kopecks.
+    pub cost_kopecks: u64,
+    /// True only after delivery, taxes, packaging and other necessary costs are accounted for.
+    pub overhead_included: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchUpdate {
+    pub profile: String,
+    pub id: String,
+    /// Current research revision, separate from the purchase revision.
+    pub revision: u32,
+    pub phase: Phase,
+    /// New findings, sources, calculations or checks. Appended to the journal.
+    pub note: String,
+    /// Main risks, an empty string clears resolved risks. Omission preserves them.
+    pub risks: Option<String>,
+    /// What to check next. Required until ready.
+    pub next_action: Option<String>,
+    /// Cumulative snapshot. Omission preserves the previous estimate.
+    pub estimate: Option<Estimate>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectLink {
+    pub profile: String,
+    pub id: String,
+    /// Existing Kanzo project slug.
+    pub project: String,
+}

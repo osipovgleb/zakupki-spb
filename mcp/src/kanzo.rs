@@ -84,7 +84,12 @@ impl Gateway {
 
     // Only serialize publication, never keep a current project or session in memory.
     pub async fn publish(&self, key: Value) -> Result<Value> {
+        self.publish_in(key, "zakupki").await
+    }
+
+    pub async fn publish_in(&self, mut key: Value, project: &str) -> Result<Value> {
         let _guard = PUBLISH.lock().await;
+        key["project"] = json!(project);
         let current = self.post(STORE, "link", &key).await?;
         if let Some(id) = current["task"].as_i64() {
             let check = self
@@ -106,8 +111,12 @@ impl Gateway {
             .as_array()
             .context("Нет списка проектов")?
             .iter()
-            .any(|v| v["slug"] == "zakupki")
+            .any(|v| v["slug"] == project)
         {
+            ensure!(
+                project == "zakupki",
+                "Проект не найден. Проверьте правило распределения."
+            );
             response(
                 self.client
                     .post(format!("{KANZO}/api/projects"))
@@ -118,7 +127,7 @@ impl Gateway {
         let tag = format!("Закупка {profile}/{id}");
         let marker = format!("{tag}\n");
         let existing = response(self.client.get(format!("{KANZO}/api/board")).query(&[
-            ("project", "zakupki"),
+            ("project", project),
             ("done", "all"),
             ("q", tag.as_str()),
         ]))
@@ -132,7 +141,7 @@ impl Gateway {
         }) {
             t.clone()
         } else {
-            response(self.client.post(format!("{KANZO}/api/tasks")).json(&json!({"project":"zakupki","title":c["title"],"description":format!("{marker}{}",c["url"].as_str().unwrap_or_default())}))).await?
+            response(self.client.post(format!("{KANZO}/api/tasks")).json(&json!({"project":project,"title":c["title"],"description":format!("{marker}{}",c["url"].as_str().unwrap_or_default())}))).await?
         };
         let num = task["id"].as_i64().context("Kanzo не вернул ID")?;
         if task["url"].as_str().unwrap_or_default().is_empty() {
@@ -146,7 +155,7 @@ impl Gateway {
         self.post(
             STORE,
             "link",
-            json!({"profile":profile,"id":id,"task":num,"replaces":current["task"]}),
+            json!({"profile":profile,"id":id,"task":num,"project":project,"replaces":current["task"]}),
         )
         .await
     }

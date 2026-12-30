@@ -81,6 +81,9 @@ async fn command(
     Json(v): Json<Value>,
 ) -> Response {
     let r = match op.as_str() {
+        "feed_read" | "feed_status" | "feed_refresh" | "feed_configure" | "feed_save"
+        | "research_enqueue" | "research_get" | "research_board" | "research_update"
+        | "project_link" => crate::radar::command(&g, &op, v).await,
         "settings" => g.settings().await,
         "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents" => {
             g.post(STORE, &op, v).await

@@ -1,6 +1,7 @@
 //! The store process is the only owner of the data volume.
 mod documents;
 mod lookup;
+mod radar;
 mod sqlite;
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -51,10 +52,18 @@ struct Snapshot {
 /// Implement this boundary with a different adapter for a server deployment.
 /// Mutations with a revision must check it atomically, including concurrent creates.
 trait Repository: Send {
+    fn feed(&mut self, op: &str, data: Value) -> Result<Value>;
+    fn research(&mut self, op: &str, data: Value) -> Result<Value>;
     fn search(&self, request: WorkspaceSearch) -> Result<Value>;
     fn settings(&self, kind: &str) -> Result<Value>;
     fn save_setting(&mut self, kind: &str, body: Value) -> Result<Value>;
-    fn link(&mut self, key: CardKey, task: Option<i64>, previous: Option<i64>) -> Result<Value>;
+    fn link(
+        &mut self,
+        key: CardKey,
+        project: &str,
+        task: Option<i64>,
+        previous: Option<i64>,
+    ) -> Result<Value>;
     fn context(&self, task: i64) -> Result<Value>;
     fn save_run(&mut self, task: i64, body: Value) -> Result<Value>;
     fn profiles(&self, offset: u32) -> Result<Value>;
@@ -130,6 +139,12 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         };
     }
     match op {
+        "feed_status" | "feed_read" | "feed_replace" | "feed_failure" | "feed_configure" => {
+            return repo.feed(op, body);
+        }
+        "research_get" | "research_board" | "research_update" | "research_enqueue" => {
+            return repo.research(op, body);
+        }
         "workspace_search" => {
             let q = decode!(WorkspaceSearch);
             ensure!(
@@ -171,7 +186,9 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
                 valid_key(&k.profile) && valid_key(&k.id) && task.is_none_or(|id| id > 0),
                 bad("Неверная ссылка на задачу")
             );
-            return repo.link(k, task, body["replaces"].as_i64());
+            let project = body["project"].as_str().unwrap_or("zakupki");
+            ensure!(valid_key(project), bad("Неверный проект"));
+            return repo.link(k, project, task, body["replaces"].as_i64());
         }
         _ => {}
     }
