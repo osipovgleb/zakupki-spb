@@ -127,7 +127,7 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 .note-context .team-line{margin:6px 0}
 .note-context .note-tender{overflow-wrap:anywhere}
 .note-edit{max-width:780px;margin:0 auto;border-top:1px solid var(--border);padding-top:14px}
-.note-edit>summary,.note-context summary,.study-contributors summary{cursor:pointer}
+.note-edit>summary,.note-context summary{cursor:pointer}
 .note-edit[open]>summary,.note-original[open]>summary{margin-bottom:12px}
 .note-links .team-link.note-target{margin-left:0;color:var(--text);flex:1;padding-left:0}
 .note-reason{font-size:13px;color:var(--muted);margin:6px 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
@@ -138,11 +138,7 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 .study-who .agent-face{width:26px;height:26px;border:0;flex:none;background:transparent}
 .study-who span,.study-who time,.study-contributors p{color:var(--muted)}
 .study-who time{margin-left:auto;font-size:12px}
-.study-contributors summary{list-style:none}
-.study-contributors summary::-webkit-details-marker{display:none}
-.study-contributors summary .study-who::after{content:'›';color:var(--muted);font-size:17px}
-.study-contributors details[open] .study-who::after{transform:rotate(90deg)}
-.study-contributors details p{margin:6px 0 10px 33px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.study-contributors p{margin:6px 0 10px 33px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .study-contributors:empty{display:none}
 .study-person{display:flex;align-items:baseline;gap:12px}
 .study-person>:first-child{min-width:0;flex:1}

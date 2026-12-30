@@ -34,9 +34,9 @@ function contributionList(r,portrait,openChat){
   for(const {name,role,at,assignment,thread} of studyContributors(r)){
     const label=el('div',{class:'study-who'},portrait(name),el('strong',{},name),
       el('span',{},role),at?el('time',{},ZakazLocale.fullTime(at)):null);
-    const person=assignment?el('details',{},el('summary',{},label),el('p',{},assignment)):label;
+    const person=assignment?el('div',{},label,el('p',{},assignment)):label;
     if(thread&&openChat){
-      const chat=el('button',{class:'team-link',type:'button',onclick:()=>openChat(thread),'aria-label':'Открыть чат с участием агента «'+name+'»'},'Чат →');
+      const chat=el('button',{class:'team-link',type:'button',onclick:()=>openChat(thread),'aria-label':'Открыть чат с участием агента «'+name+'»'},'Чат');
       list.append(el('div',{class:'study-person'},person,chat));
     }else list.append(person);
   }

@@ -270,7 +270,7 @@ function installLifecycle({call,brief,pane,button,actions,label,select,dialog,ms
         const a=el('a',{download:'Заявка-'+r.id+'.txt',href:URL.createObjectURL(new Blob([r.package.draft],{type:'text/plain;charset=utf-8'}))});
         a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
       });
-      box.append(el('details',{class:'flow-package'},el('summary',{},'Пакет заявки'),
+      box.append(el('section',{class:'flow-package'},el('h4',{},'Пакет заявки'),
         el('p',{},r.package.draft),actions(download,...r.package.documents.map(n=>el('a',{href:'/contracts/file/'+n,target:'_blank',rel:'noopener'},'Документ № '+n)))));
     }
     if(includeTasks)box.append(tenderTasks(r,openPersonal,addTask));

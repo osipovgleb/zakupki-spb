@@ -21,6 +21,8 @@ function researchExcerpt(record){
   if(record.comment||record.phase==='queued')return '';
   const line=record.note?.trim().split('\n',1)[0].replace(/^#{1,6}\s+/,'').replaceAll('**','')||'';
   const first=line.match(/^.{8,160}?[.!?](?=\s|$)/u)?.[0]||line;
+  // The former default prompt required this exact phrase. Leave the journal intact.
+  if(first==='Не участвовать на текущих условиях.')return 'Пока не советую участвовать.';
   return first.length>160?first.slice(0,157).trimEnd()+'…':first;
 }
 

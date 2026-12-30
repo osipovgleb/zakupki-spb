@@ -20,7 +20,7 @@ function chatMessageBody(m,reveal){
 function journalNote(text){
   const node=richText(text,'journal-note');
   for(const link of node.querySelectorAll('a')){
-    if(link.textContent===link.getAttribute('href'))link.textContent=link.host+' ↗';
+    if(link.textContent===link.getAttribute('href'))link.textContent=link.host;
   }
   return node;
 }

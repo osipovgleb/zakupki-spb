@@ -53,6 +53,9 @@ test('one direct click starts the starred agent with the real task, settings and
   assert.match(data.prompt,/research_update/);
   assert.match(data.prompt,/zakaz-spb-kanban.*zakaz-spb-registry/);
   assert.doesNotMatch(data.prompt,/Карточку пока не меняй/);
+  for(const text of [data.prompt,data.request]){
+    assert.doesNotMatch(text,/Пиши для владельца|просто и тепло|внимательный коллега|Не участвовать на текущих условиях/);
+  }
   assert.equal(calls[3][1].thread,'chat-1');
   assert.equal(calls[3][1].id,record.id);
   assert.equal(result.record.phase,'specs');

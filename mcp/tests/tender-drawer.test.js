@@ -27,7 +27,8 @@ test('the tasks tab opens linked agent tasks and manual tasks, keeping archived 
   rows.forEach(b=>b.onclick());
   assert.deepEqual(opened,[3,7,4]);
   assert.equal(all(rows[0],'strong')[0].children[0],'Проверить партию.');
-  assert.ok(!all(node,'details')[0].open);
+  assert.equal(all(node,'details').length,0);
+  assert.equal(all(node,'h4')[0].children[0],'Завершённые и архивные · 1');
 });
 
 test('plan orders numeric specification lines, keeps exact totals, and opens a row from the unpriced filter',()=>{
@@ -77,4 +78,31 @@ test('registry links stop before punctuation and line breaks, formatted links an
   assert.equal(ctx.chatMarkdown('[Оферты]('+url+')'),'[Оферты]('+url+')');
   assert.equal(ctx.chatMarkdown('§ 1 ('+url+'),'),'§ 1 (['+url+']('+url+')),');
   assert.equal(ctx.briefLine('Штраф 8 940 ₽. Дальше длинный текст.'),'Штраф 8 940 ₽.');
+});
+
+test('the brief explains a partial estimate, names the correct line and opens the original report without disclosures',()=>{
+  const box=el('section',{}),opened=[];
+  const r={personal_tasks:[{state:'inbox'}],related_purchases:[{title:'Бумага',plan:{line:'001'}}],
+    tender:{detail_url:'https://example.org/tender',offers_url:'https://example.org/offers'},
+    estimate:{total:62,priced:7,cost_kopecks:4736749,bid_kopecks:8940000,overhead_included:false},
+    risks:'В строке 1 расходятся размеры пачки. '+'Остальные подробности. '.repeat(15),
+    next_action:'Не подавать оферту. Пересмотр после ответа заказчика.'};
+  const tabs={showTasks:()=>opened.push('tasks'),showPurchases:()=>opened.push('prices')};
+  ctx.journalNote=text=>el('p',{},text);
+  ctx.renderTenderBrief(box,r,tabs,link,()=>opened.push('report'),()=>opened.push('history'));
+  assert.equal(all(box,'details').length,0);
+  assert.equal(all(box,'strong')[0].children[0],'Бумага');
+  const text=all(box,'p').map(p=>p.children[0]).join(' ');
+  assert.match(text,/55 из 62 позиций/);
+  assert.match(text,/Прибыль пока посчитать нельзя/);
+  assert.match(text,/Пересмотр после ответа заказчика/);
+  assert.doesNotMatch(text,/Свернуть|Остальные подробности|Не подавать оферту/);
+  assert.deepEqual(all(box,'a').map(a=>a.href),[r.tender.detail_url,r.tender.offers_url]);
+  all(box,'button').forEach(b=>b.onclick());
+  assert.deepEqual(opened,['tasks','prices','report','history']);
+  assert.match(r.risks,/Остальные подробности/);
+  assert.match(ctx.partialCost({...r.estimate,priced:61}),/одной позиции/);
+  assert.match(ctx.partialCost({...r.estimate,priced:62}),/остальные расходы/);
+  assert.equal(ctx.studyPoint('Если не успеем, школа не примет заказ. Доставку придётся оплатить ещё раз.').children[1].children[0],
+    'Если не успеем, школа не примет заказ. Доставку придётся оплатить ещё раз.');
 });

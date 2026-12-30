@@ -10,14 +10,13 @@ function tenderTasks(r,open,add){
       !finished(t)&&t.priority==='high'?'Важно':'',t.reminder&&t.reminder.replace('T',' ')+' МСК'].filter(Boolean);
     return el('button',{type:'button',class:'tender-task',onclick:()=>open(t.note)},
       el('span',{},el('strong',{},taskHeadline(t)),el('small',{},meta.join(' · '))),
-      el('span',{'aria-hidden':'true'},'→'));
+      el('span',{'aria-hidden':'true'},'Открыть'));
   };
   list.append(el('div',{class:'tender-toolbar'},el('strong',{},'Открытые задачи · '+pending.length),
     !r.archived?el('button',{type:'button',class:'btn',onclick:()=>add(r)},'Добавить задачу'):null));
   if(!tasks.length)list.append(el('p',{class:'team-sub'},'К этому тендеру пока нет задач.'));
   list.append(...pending.map(row));
-  if(rest.length)list.append(el('details',{open:!pending.length},
-    el('summary',{},'Завершённые и архивные · '+rest.length),...rest.map(row)));
+  if(rest.length)list.append(el('h4',{},'Завершённые и архивные · '+rest.length),...rest.map(row));
   return list;
 }
 
@@ -33,7 +32,7 @@ function sourceDocumentRow(file,link){
   const meta=[file.title!==name&&file.title,Number.isFinite(file.size_bytes)&&ZakazDocuments.size(file.size_bytes),status];
   return el('div',{class:'tender-document'},el('div',{},title||name,
     tender?el('small',{},tender):null,el('small',{},meta.filter(Boolean).join(' · '))),
-    saved?link('Оригинал ↗',file.url):null);
+    saved?link('Оригинал',file.url):null);
 }
 function tenderDocuments(r,{call,link,button}){
   const id=tenderSourceId(r);
@@ -59,7 +58,7 @@ function tenderDocuments(r,{call,link,button}){
         button('Повторить',()=>load()));
     }finally{
       busy=false;
-      const source=link('Тендер в реестре ↗',r.tender?.detail_url||r.url);
+      const source=link('Тендер в реестре',r.tender?.detail_url||r.url);
       if(source)node.append(source);
     }
   }
@@ -99,7 +98,7 @@ function tenderPlan(items,{inspect,remove,link,stageTitle,missing,onFilter}){
         /^\d+$/.test(p.line)?el('small',{},Number(p.line)+'. '):null,item.title);
       title.title='Открыть закупку · '+item.title;
       const offer=purchaseSource(item).offer;
-      const seller=offer&&link((p.supplier||'Источник')+' ↗',offer);
+      const seller=offer&&link(p.supplier||'Источник',offer);
       const qty=[p.quantity,p.unit].filter(Boolean).join(' ');
       const noPrice=item.price_kopecks==null&&p.unit_kopecks==null;
       const price=value=>value==null?'—':purchaseMoney(value);
@@ -127,35 +126,52 @@ function briefLine(text,limit=170){
   const first=clean.match(/^.{10,}?[.!?](?=\s+[А-ЯЁA-Z]|$)/u)?.[0]||clean;
   return first.length<=limit?first:first.slice(0,limit-1).replace(/\s+\S*$/u,'')+'…';
 }
-function renderTenderBrief(node,r,tabs,link){
-  const expanded=new Set([...node.querySelectorAll('details[open]')].map(e=>e.dataset.name));
+function partialCost(e){
+  const count=e.total-e.priced;
+  const cost='В расчёт уже вошло '+purchaseMoney(e.cost_kopecks)+'.';
+  if(count>0){
+    const missing=count===1?'Не хватает цены по одной позиции.':'Без цены осталось '+count+' из '+e.total+' позиций.';
+    return cost+' '+missing+' Прибыль пока посчитать нельзя.';
+  }
+  return cost+(e.overhead_included?'':' Чтобы посчитать прибыль, нужно учесть остальные расходы.');
+}
+
+// Keep short explanations and links intact. Older reports can fill several screens.
+function studyPoint(text,items){
+  if(!text?.trim())return null;
+  const point=text.trim().length<=260?text.trim():briefLine(text,260);
+  if(!point)return null;
+  const line=point.match(/^В (?:строке|позиции) №?\s*(\d+)\b/iu);
+  const matches=line&&items?.filter(c=>!c.archived&&Number(c.plan?.line)===Number(line[1]));
+  const name=matches?.length===1?matches[0].title:null;
+  return el('div',{class:'study-point'},name?el('strong',{},name):null,journalNote(point));
+}
+
+function renderTenderBrief(node,r,tabs,link,report,history){
   const links=el('div',{class:'tender-links'});
-  const source=link('Тендер в реестре ↗',r.tender?.detail_url||r.url);
-  const offers=link('Оферты ↗',r.tender?.offers_url);
-  if(source)links.append(source);
-  if(offers)links.append(offers);
+  const source=link('Тендер в реестре',r.tender?.detail_url||r.url);
+  const offers=link('Оферты',r.tender?.offers_url);
   const action=(label,onclick)=>el('button',{type:'button',class:'team-link',onclick},label);
   const pending=r.personal_tasks.filter(t=>!t.archived&&!['cancelled','done'].includes(t.state));
-  if(pending.length)links.append(action('Открыть задачи · '+pending.length,tabs.showTasks));
-  if(r.related_purchases?.length)links.append(action('Проверить цены · '+r.related_purchases.length,tabs.showPurchases));
-  node.replaceChildren(links);
+  node.replaceChildren();
   const e=r.estimate;
   if(e?.bid_kopecks!=null&&e.cost_kopecks!=null){
     if(r.forecast?.profit_kopecks!=null)node.append(taskEstimate(r));
-    else node.append(el('p',{class:'study-cost'},'Учтено '+purchaseMoney(e.cost_kopecks)+' · цены '+e.priced+' из '+e.total+
-      (e.overhead_included?'':' · накладные расходы неполные')));
+    else node.append(el('p',{class:'study-cost'},partialCost(e)));
   }
-  function point(label,text){
-    if(!text)return;
-    const short=briefLine(text,210);
-    const row=el('div',{class:'study-point'},el('span',{},label));
-    if(short!==text.trim()){
-      const details=el('details',{'data-name':label,open:expanded.has(label)},
-        el('summary',{},short||'Показать'),journalNote(text));
-      row.append(details);
-    }else row.append(el('div',{},short));
-    node.append(row);
+  const risk=studyPoint(r.risks,r.related_purchases);
+  if(risk)node.append(risk);
+  if(!r.archived){
+    // Earlier agents often repeated the verdict and an internal task before the actual condition.
+    const reconsider=/^(?:Не подавать оферту|Оферту не подавать)\./u.test(r.next_action)&&r.next_action.match(/(?:^|[.!?]\s+)(Пересмотр(?:еть)?\s+[^\n]+)/u);
+    const next=studyPoint(reconsider?.[1]||r.next_action,r.related_purchases);
+    if(next)node.append(next);
+    if(pending.length)links.append(action(pending.length===1?'Открыть задачу':'Открыть задачи · '+pending.length,tabs.showTasks));
   }
-  point('Риск',r.risks);
-  if(!r.archived)point('Дальше',r.next_action);
+  if(r.related_purchases?.length)links.append(action('Проверить цены',tabs.showPurchases));
+  if(r.note||r.risks||r.next_action||e)links.append(action('Весь отчёт',report));
+  links.append(action('История',history));
+  if(source)links.append(source);
+  if(offers)links.append(offers);
+  node.append(links);
 }

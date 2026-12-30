@@ -2,7 +2,7 @@
 #panel.has-study-tabs #task-card{gap:14px}
 #panel .study-summary .study-source{margin:0 0 5px;color:var(--muted)}
 #panel .study-summary strong{font-size:17px;line-height:1.4;margin-top:9px}
-.study-brief:empty,.study-links:empty,.study-chain:empty,.study-options[hidden],.study-visit[hidden]{display:none}
+.study-brief:empty,.study-visit[hidden]{display:none}
 .tender-links,.tender-toolbar,.tender-document{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap;font-size:13px}
 .tender-toolbar,.tender-document{justify-content:space-between}
 .tender-links a,.study-visit,.tender-document a,.tender-documents>a,.plan-seller a,.study-brief .team-link{color:var(--link);text-decoration:none}
@@ -13,22 +13,14 @@
 #panel #p-url{min-width:0;flex:1}
 .study-brief .task-estimate{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:14px 0 12px;background:var(--field);border-radius:14px;padding:13px 16px}
 .study-brief .task-estimate dd{margin:3px 0 0}
-.study-cost{margin-block:10px 0;color:var(--muted);font-size:13px}
-.study-point,.study-record{display:grid;grid-template-columns:68px minmax(0,1fr);gap:4px 8px;font-size:13px;line-height:1.55;margin-top:9px;overflow-wrap:anywhere}
-.study-point>span,.study-record dt,.study-options>summary,.study-breakdown>summary{color:var(--muted)}
-.study-record{grid-template-columns:96px minmax(0,1fr);gap:8px 12px;margin:12px 0}
-.study-record dd{margin:0}
-.study-breakdown,.study-options{font-size:13px}
-.study-options>summary,.study-breakdown>summary{padding-block:5px}
-.study-options summary,.study-point summary,.study-breakdown summary,.tender-tasks summary{cursor:pointer}
-.study-point details[open]>summary{font-size:0}
-.study-point details[open]>summary::after{content:'Свернуть';font-size:13px;color:var(--link)}
-.study-point .journal-note p{margin:4px 0}
-.study-chain>.flow-chain{margin:0}
-.flow-chain .study-event>summary{font-weight:400;font-size:13px;line-height:1.5;padding:0}
-.flow-chain .study-event>summary small{display:inline;margin-right:10px;font-size:12px}
-.flow-chain .study-event[open]>.journal-note{padding-top:8px}
-.study-chain>.study-contributors{margin-top:7px}
+.study-cost,.study-point{max-width:70ch;font-size:14px;line-height:1.55;margin:0 0 9px;overflow-wrap:anywhere}
+.study-point .journal-note p{margin:0}
+.study-point strong{font-weight:550}
+.study-record{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px 12px;margin:0 0 18px;font-size:13px;line-height:1.55}
+.study-record dt{color:var(--muted)}
+.study-record dd{margin:0;overflow-wrap:anywhere}
+#task-properties>.section{margin-top:20px}
+.study-brief .tender-links{margin-top:16px}
 #task-files #task-documents>h3{display:block}
 #task-files #task-documents{margin-top:22px;border-top:1px solid var(--border);padding-top:16px}
 .tender-documents:empty{display:none}
@@ -45,9 +37,8 @@
 .tender-task:hover,.plan-row:not(.plan-heading):hover{background:var(--hover)}
 .tender-task strong{font-weight:500}
 .tender-task small{margin-top:4px}
-.tender-task>span:last-child{color:var(--link);font-size:18px}
-.tender-tasks>details{margin-top:14px;color:var(--muted)}
-.tender-tasks summary{padding:7px 0}
+.tender-task>span:last-child{color:var(--link);font-size:13px}
+.tender-tasks h4{margin:18px 0 8px;color:var(--muted)}
 #task-purchases .purchase-placements{display:block;min-width:0}
 .tender-plan{container-type:inline-size;width:100%;min-width:0;max-width:100%;align-self:stretch}
 .tender-plan .tender-toolbar{min-height:35px}
