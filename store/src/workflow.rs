@@ -181,11 +181,14 @@ fn decide(db: &Connection, p: &str, id: &str, r: &mut Value, v: &Value) -> Resul
     ensure!(reason.chars().count() <= 4000, bad("Сократите обоснование"));
     let (state, label, stage, next) = match action {
         "approved" if old == "research" => {
+            let lines = validate_estimate(db, p, id, &r["estimate"], true)?;
             ensure!(
-                r["phase"] == "ready",
+                r["phase"] == "ready"
+                    || (r["phase"] == "not_recommended"
+                        && lines > 0
+                        && r["estimate"]["overhead_included"] == true),
                 bad("Сначала завершите расчёт и передайте на одобрение")
             );
-            validate_estimate(db, p, id, &r["estimate"], true)?;
             ensure!(
                 !tasks::waiting(db, p, id)?,
                 bad("Сначала закройте задачи, требующие ответа")
@@ -285,6 +288,7 @@ fn decide(db: &Connection, p: &str, id: &str, r: &mut Value, v: &Value) -> Resul
         params![p, id],
     )?;
     if action == "approved" {
+        r["phase"] = json!("ready");
         db.execute(
             "INSERT INTO tender_followups(profile,purchase,reason) VALUES(?1,?2,'package')",
             params![p, id],
@@ -292,8 +296,10 @@ fn decide(db: &Connection, p: &str, id: &str, r: &mut Value, v: &Value) -> Resul
     }
     if action == "revisit" {
         db.execute("DELETE FROM research_transfers WHERE source_key=?1", [&key])?;
-        r["phase"] = json!("checking");
         r["package"] = Value::Null;
+    }
+    if action == "revisit" || (action == "restore" && r["phase"] == "not_recommended") {
+        r["phase"] = json!("checking");
     }
     r["workflow"] = json!(state);
     r["reason"] = json!(reason);

@@ -169,6 +169,19 @@ fn handle_from(
     mut body: Value,
     source: &str,
 ) -> Result<Value> {
+    // Embedded agents report findings. The owner's buttons and explicit chat
+    // decisions use the UI channel, never the agent's per-turn MCP writer.
+    if op == "tender_decide" && source.starts_with("mcp/") {
+        ensure!(
+            !matches!(
+                body["action"].as_str(),
+                Some("unviable" | "rejected" | "archived" | "expired" | "cancelled")
+            ),
+            bad(
+                "Решение принимает владелец. Сохраните рекомендацию через research_update без закрытия тендера."
+            )
+        );
+    }
     repo.set_author(source)?;
     let scoped = matches!(
         op,

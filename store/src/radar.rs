@@ -311,7 +311,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         // Read the latest revision in this transaction, even if the agent advanced while the user wrote.
         let mut data:Value=serde_json::from_str(&tx.query_row("SELECT body FROM research WHERE profile=?1 AND purchase=?2 ORDER BY revision DESC LIMIT 1", params![profile,id], |r| r.get::<_,String>(0))?)?;
         data["revision"] = json!(old["revision"].as_u64().unwrap_or(0) + 1);
-        if old["phase"] == "ready" {
+        if old["phase"] == "ready" || old["phase"] == "not_recommended" {
             data["phase"] = json!("checking");
         }
         if old["phase"] == "queued" {
@@ -356,6 +356,18 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             bad("Исследование уже завершено. Проверьте решение.")
         );
         let change: ResearchUpdate = serde_json::from_value(v.clone()).map_err(bad)?;
+        let risks = change
+            .risks
+            .as_deref()
+            .unwrap_or(old["risks"].as_str().unwrap_or(""));
+        if change.phase == Phase::NotRecommended {
+            ensure!(
+                change.delegate_to.is_none() && !risks.trim().is_empty(),
+                bad(
+                    "Для рекомендации не участвовать укажите риск и условие пересмотра без передачи агенту"
+                )
+            );
+        }
         if let Some(name) = &change.delegate_to {
             ensure!(change.phase != Phase::Ready && required(name,80)
                 && tx.query_row("SELECT EXISTS(SELECT 1 FROM workspace_settings WHERE kind='agent' AND name=?1)",[name], |r| r.get::<_,bool>(0))?,
@@ -428,7 +440,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         );
         json!({"profile":profile,"id":id,"phase":change.phase,"revision":change.revision+1,
             "used_notes":change.used_notes,"delegate_to":change.delegate_to,
-            "note":change.note,"risks":change.risks.as_deref().unwrap_or(old["risks"].as_str().unwrap_or("")),
+            "note":change.note,"risks":risks,
             "next_action":change.next_action,"estimate":estimate,"deadline":old["deadline"],"customer":old["customer"],"number":old["number"],"max_sum":old["max_sum"]})
     };
     tx.execute(

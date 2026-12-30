@@ -90,7 +90,7 @@ must_fail mcp list
 must_fail mcp stdio
 must_fail registry_tool board
 must_fail call_tool search
-jq -e '.tools | any(.name=="board") and all(.name!="search")' "$testhome/kanban.json"
+jq -e '.tools | any(.name=="board") and all(.name!="search" and .name!="research_decline")' "$testhome/kanban.json"
 jq -e '.tools | any(.name=="search") and all(.name!="board")' "$testhome/registry.json"
 registry_tool feed_status | jq -e '.refreshing==false'
 registry_tool feed_configure '{"revision":0,"minutes":0}' | jq -e '.minutes==0'
@@ -237,11 +237,23 @@ item=$(call_tool tender_item '{"id":"123","line":"ink","title":"Чернила",
 jq -e '.plan.parameters[0].value=="70 мл" and .plan.spec_url=="https://example.org/spec" and .url=="https://example.org/ink" and .price_kopecks==200 and .task>0 and .kanzo_warning==null' <<< "$item"
 call_tool workspace_search '{"kind":"purchases","on_purchases_board":true,"query":"клякса объём 70 мл"}' | jq -e '.purchases.items|any(.title=="Чернила" and .plan.supplier=="Клякса")'
 must_fail call_tool order_status "$(jq -c '{id:"123",related:.id,revision,status:"ordered"}' <<< "$item")"
+test_chat "$(jq -cn --argjson task "$task" '{action:"start",task:$task,thread:"advice",writer:"fedcba9876543210fedcba9876543210",agent:"Снабжение",model:"test",revision:1,message:"Стоит ли участвовать?"}')" >/dev/null
+(
+  export ZAKAZ_SPB_WRITER=fedcba9876543210fedcba9876543210
+  call_tool research_update '{"id":"123","revision":3,"phase":"not_recommended","note":"Не участвовать. Поставка позже срока.","risks":"Просрочка","next_action":"Пересмотреть при переносе срока поставки"}' | jq -e '.revision==4 and .kanzo_warning==null'
+  must_fail call_tool research_decline '{"id":"123","revision":4,"reason":"Просрочка"}'
+  must_fail call_tool tender_decide '{"id":"123","revision":4,"action":"archived"}'
+  must_fail call_tool personal_task '{"id":"123","key":"close","text":"Оформить отказ и архивировать исследование","blocking":true}'
+)
+test_chat '{"action":"finish","phase":"ready","thread":"advice"}' >/dev/null
+call_tool research_get '{"id":"123"}' | jq -e '.phase=="not_recommended" and .history[0].actor.kind=="agent" and .revision==4 and .archived==false and .waiting==false and .personal_tasks==[] and .related_purchases[0].plan.status=="planned" and .placements[0].status=="review"'
+call_tool research_board | jq -e '.items|any(.id=="123" and .purchase_stage=="planned" and .open_tasks==0 and .phase=="not_recommended")'
+call_tool research_update '{"id":"123","revision":4,"phase":"checking","note":"Заказчик изменил срок","next_action":"Уточнить цвет"}' | jq -e '.revision==5'
 call_tool personal_task '{"id":"123","key":"colour","text":"Уточнить цвет","reason":"В спецификации два варианта","blocking":true}' | jq -e '.note>0'
 call_tool research_get '{"id":"123"}' | jq -e '.waiting and .events[0].kind=="question" and (.events|any(.kind=="chat_ready")) and .personal_tasks[0].text=="Уточнить цвет" and .personal_tasks[0].reason=="В спецификации два варианта" and .related_purchases[0].price_kopecks==200 and .placements[0].status=="doing"'
 call_tool workspace_search '{"kind":"purchases","on_purchases_board":true,"query":"Ручки"}' | jq -e '.purchases.items|any(.title=="Чернила")'
 call_tool archive_list '{}' | jq -e '.items==[]'
-call_tool research_decline '{"id":"123","revision":3,"reason":"Цена выше лимита. Пересмотреть при изменении цены."}' | jq -e '.archived'
+call_tool tender_decide '{"id":"123","revision":5,"action":"archived"}' | jq -e '.archived'
 call_tool archive_list '{}' | jq -e '.items|length==2'
 call_tool kanzo_board '{"project":"pens"}' | jq -e '.tasks==[]'
 call_tool kanzo_board '{"project":"zakupki"}' | jq -e '.tasks==[]'

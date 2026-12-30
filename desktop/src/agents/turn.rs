@@ -56,7 +56,6 @@ pub(super) struct Turn {
     pub(super) compacted: bool,
     pub(super) answered: bool,
     pub(super) question: bool,
-    pub(super) owner_question: Option<String>,
 }
 impl Turn {
     // Store model messages and short status events, never raw tool payloads.
@@ -127,9 +126,6 @@ impl Turn {
                         self.question = text
                             .trim_start_matches(['*', ' ', '#'])
                             .starts_with("Вопрос к вам");
-                        self.owner_question = self
-                            .question
-                            .then(|| text.trim().chars().take(4000).collect());
                     }
                     progress(owner, |s| s.partial.clear());
                 }

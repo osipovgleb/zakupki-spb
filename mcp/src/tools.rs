@@ -185,6 +185,7 @@ mod tests {
         }
         for part in Part::ALL {
             for name in [
+                "research_decline",
                 "chat",
                 "schedule",
                 "research_started",
@@ -236,7 +237,14 @@ mod tests {
 
     #[test]
     fn owner_only_actions_cannot_be_supplied_as_arguments() {
-        for action in ["approved", "submitted", "won", "rejected", "completed"] {
+        for action in [
+            "approved",
+            "submitted",
+            "won",
+            "rejected",
+            "unviable",
+            "completed",
+        ] {
             assert!(
                 serde_json::from_value::<input::TenderChange>(
                     json!({"action":action, "id":"1", "revision":1})

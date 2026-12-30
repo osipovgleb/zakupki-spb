@@ -336,11 +336,18 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
       }
       const control=button(busy?'Добавляем…':v||'Исследовать',()=>act(row,control),v?'btn tracked':'btn');
       control.title=v?'Открыть карточку тендера':'Добавить на доску «Исследования» и поручить главному агенту на Mac';
+      const record=v&&recordFor(row);
+      const change=record?.in_research===false&&record.stage_change&&
+        stageTitle(record.stage_change.stage)===v&&record.stage_change;
+      if(change){
+        control.title=purchaseChange(change,stageTitle)+'\n'+control.title;
+        control.setAttribute('aria-description',control.title);
+      }
       control.dataset.researchId=row.id;
       control.disabled=busy;
       td.append(control);
       if(archive)td.append(archive(row,busy));
-      const status=v&&recordFor(row)?.in_research!==false&&activity?.(recordFor(row));
+      const status=change?historyAuthor(change.actor):record&&record.in_research!==false&&activity?.(record);
       if(status)td.append(el('small',{class:'feed-owner',title:status},status));
       return td;
     }

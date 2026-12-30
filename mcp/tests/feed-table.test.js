@@ -95,15 +95,16 @@ test('a tender row opens the registry and only its research cell opens the board
       prepend(...items){children.unshift(...items);},
       setAttribute(k,v){attrs[k]=v;}};
   }
-  const ctx=vm.createContext({el,icon:()=>null,window:{getSelection:()=>null}});
-  for(const file of ['work.js','feed-table.js']){
+  const ctx=vm.createContext({el,icon:()=>null,window:{getSelection:()=>null},ZakazLocale:{fullTime:()=> '07:52 МСК'}});
+  for(const file of ['work.js','agents/outcome.js','feed-table.js']){
     vm.runInContext(readFileSync(resolve(__dirname,'../src/'+file),'utf8'),ctx);
   }
   let table,enqueueing=false;
   const feed=ctx.installFeedTable({
     container:{append:t=>table=t},button:(text,click)=>el('button',{click},text),
     drawer:{id:()=>null,show:row=>calls.push('preview '+row.id)},
-    recordFor:r=>r.id==='1'?{phase:'checking'}:null,phases:{checking:'Проверка'},
+    recordFor:r=>r.id==='1'?{phase:'checking'}:r.record,phases:{checking:'Проверка'},
+    stageTitle:s=>({inbox:'Входящие',skipped:'Пропускаем'})[s],
     act:row=>calls.push('phase '+row.id),isEnqueueing:row=>enqueueing&&row.id==='2'
   });
   feed.render([{id:'1',title:'Сохранена'},{id:'2',title:'Новая'}],2,0);
@@ -126,4 +127,11 @@ test('a tender row opens the registry and only its research cell opens the board
   const pending=table.children[2].children[0].children.at(-1).children[0];
   assert.equal(pending.children[0],'Добавляем…');
   assert.equal(pending.disabled,true);
+  const record={in_research:false,purchase_stage:'skipped',stage_change:{
+    previous_stage:'inbox',stage:'skipped',revision:2,actor:null}};
+  feed.render([{id:'3',title:'Пропущена',record}],1,0);
+  const status=table.children[2].children[0].children.at(-1);
+  assert.equal(status.children[0].children[0],'Пропускаем');
+  assert.match(status.children[0].title,/Входящие → Пропускаем · Автор неизвестен · 07:52 МСК/);
+  assert.equal(status.children.at(-1).children[0],'Автор неизвестен');
 });

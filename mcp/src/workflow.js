@@ -15,12 +15,15 @@ function studyColumn(r){
   if(r.destination||['submitted','won','executing'].includes(r.workflow))return 'transferred';
   if(r.workflow==='approved')return 'approved';
   if(r.waiting||r.manual_wait)return 'doing';
-  return r.phase==='ready'?'review':'todo';
+  return r.phase==='ready'||r.phase==='not_recommended'?'review':'todo';
 }
 function archiveLabel(r){
   return ['unviable','rejected','lost','cancelled','expired'].includes(r.workflow)?'Архив · '+decisions[r.workflow]:'В архиве';
 }
-function studyLabel(r){return studyLabels[studyColumn(r)];}
+function studyLabel(r){
+  const column=studyColumn(r);
+  return column==='review'&&r.phase==='not_recommended'?'Рекомендация · не участвовать':studyLabels[column];
+}
 function roiHue(roi){return Number.isFinite(roi)?Math.min(100,Math.max(0,roi))*1.3:null;}
 function studyReturn(r){
   if(Number.isFinite(r.forecast?.roi))return {roi:r.forecast.roi,preliminary:false};
@@ -48,6 +51,7 @@ function currentStep(r){
   if(r.workflow==='approved')return r.package?'Проверьте пакет заявки':'Ожидается пакет заявки';
   if(r.workflow==='submitted')return 'Ждём результата тендера';
   if(r.workflow==='won'||r.workflow==='executing')return 'Исполнение договора';
+  if(r.phase==='not_recommended')return 'Рекомендация · не участвовать на текущих условиях';
   if(r.phase==='ready')return 'Решение об участии за вами';
   if(last?.revision===r.revision&&last.kind==='chat_ready')return 'Проверка не завершена';
   return r.phase==='queued'?'В очереди на исследование':'Исследование';
@@ -239,10 +243,12 @@ function installLifecycle({call,brief,pane,button,actions,label,select,dialog,ms
     const buttons=[];
     const add=(title,action,reason=false)=>buttons.push(act(title,()=>reason?rationale(r,action):transition(r,action),!buttons.length?'btn primary':'btn'));
     switch(r.workflow||'research'){
-      case 'research':
-        if(r.phase==='ready'&&!r.waiting)add('Одобрить участие','approved');
+      case 'research':{
+        const costed=r.phase==='not_recommended'&&r.forecast&&r.related_purchases?.some(c=>c.plan&&c.plan.status!=='removed');
+        if((r.phase==='ready'||costed)&&!r.waiting)add('Одобрить участие','approved');
         buttons.push(act('Расчёт',()=>estimate(r)));
         add('Отклонить','rejected',true);add('Нецелесообразно','unviable',true);break;
+      }
       case 'approved':
         buttons.push(act('Пакет заявки',()=>packet(r)));
         add('Заявка подана','submitted');add('На проверку','revisit');break;

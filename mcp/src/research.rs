@@ -140,7 +140,10 @@ async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
     };
     let detail = g.kanzo("kanzo_task", json!({"task":task})).await?;
     let card = &detail["task"];
-    let status = if item["waiting"] == true || item["phase"] == "ready" {
+    let status = if item["waiting"] == true
+        || item["phase"] == "ready"
+        || item["phase"] == "not_recommended"
+    {
         "review"
     } else {
         "doing"

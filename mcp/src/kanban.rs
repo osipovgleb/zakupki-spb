@@ -5,12 +5,6 @@ use serde_json::{Value, json};
 
 pub async fn command(g: &Gateway, op: &str, args: Value) -> Result<Value> {
     match op {
-        "research_decline" => {
-            let decline: common::workflow::Decline = serde_json::from_value(args)?;
-            g.post(STORE, "tender_decide", json!({
-                "id":decline.id, "revision":decline.revision, "action":"unviable", "reason":decline.reason
-            })).await
-        }
         "tender_item" => {
             let mut item = g.post(STORE, op, args).await?;
             match g.publish(json!({"id":item["id"]})).await {

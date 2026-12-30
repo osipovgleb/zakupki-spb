@@ -13,6 +13,25 @@ test('a board reflects the decision and open questions, not the last pricing too
   assert.equal(view.studyColumn({destination:'pens',workflow:'completed'}),'done');
   assert.equal(view.studyColumn({phase:'ready',archived:true}),'archive');
 });
+test('a negative recommendation goes to review without an approval, archive or owner task',()=>{
+  const r={phase:'not_recommended',revision:3,forecast:null,events:[{kind:'chat_ready',revision:3}]};
+  assert.equal(view.studyColumn(r),'review');
+  assert.match(view.studyLabel(r),/не участвовать/i);
+  assert.match(view.currentStep(r),/не участвовать/i);
+  assert.equal(view.studyColumn({...r,waiting:true}),'doing');
+  assert.equal(view.studyColumn({...r,archived:true}),'archive');
+  assert.equal(view.studyColumn({...r,column:'todo'}),'todo');
+});
+test('the owner can disagree with a recommendation once all costs are known',()=>{
+  const flow=view.installLifecycle({button:name=>name,actions:(...buttons)=>buttons,select:()=>({})});
+  const r={phase:'not_recommended',related_purchases:[{plan:{status:'planned'}}]};
+  const canApprove=record=>flow.controls(record).includes('Одобрить участие');
+  assert.equal(canApprove(r),false);
+  r.forecast={profit_kopecks:-2500};
+  assert.equal(canApprove(r),true);
+  assert.equal(canApprove({...r,waiting:true}),false);
+  assert.equal(canApprove({...r,related_purchases:[]}),false);
+});
 test('ROI is red at a loss, green at 100%, and unknown without a forecast',()=>{
   assert.equal(view.roiHue(-12),0);assert.equal(view.roiHue(0),0);
   assert.equal(view.roiHue(100),130);assert.equal(view.roiHue(180),130);

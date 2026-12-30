@@ -54,7 +54,7 @@ pub struct PersonalTask {
     pub id: String,
     /// Stable task key unique within the tender. Reuse for retries.
     pub key: String,
-    /// One short action for the owner, starting with a verb.
+    /// One concrete procurement action for the owner. Never delegate closing a study or tool errors.
     pub text: String,
     /// Why this action is needed, separate from the action and its deadline.
     pub reason: Option<String>,
@@ -69,14 +69,6 @@ pub struct PersonalTask {
     pub related: Option<String>,
     /// For an existing task, current note revision. Omit for creation only.
     pub revision: Option<u32>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Decline {
-    pub id: String,
-    pub revision: u32,
-    pub reason: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

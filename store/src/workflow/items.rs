@@ -64,7 +64,14 @@ fn totals(rows: &[Value]) -> Result<(u64, u64, u64)> {
     }
     Ok((rows.len() as u64, priced, total))
 }
-pub fn validate_estimate(db: &Connection, p: &str, id: &str, e: &Value, ready: bool) -> Result<()> {
+// Return the number of plan lines validated against this estimate.
+pub fn validate_estimate(
+    db: &Connection,
+    p: &str,
+    id: &str,
+    e: &Value,
+    ready: bool,
+) -> Result<u64> {
     let (count, priced, total) = totals(&lines(db, p, id)?)?;
     if count > 0 && (!e.is_null() || ready) {
         ensure!(
@@ -77,7 +84,7 @@ pub fn validate_estimate(db: &Connection, p: &str, id: &str, e: &Value, ready: b
             ))
         );
     }
-    Ok(())
+    Ok(count)
 }
 
 fn write(db: &Connection, p: &str, id: &str, mut card: Value) -> Result<Value> {
@@ -195,6 +202,10 @@ fn recalculate(
 ) -> Result<()> {
     let (count, priced, total) = totals(&lines(db, p, id)?)?;
     let (_, _, prior) = totals(previous)?;
+    if r["phase"] == "not_recommended" {
+        r["phase"] = json!("pricing");
+        r["next_action"] = json!("Перепроверить расчёт и рекомендацию по изменённому плану");
+    }
     let e = &mut r["estimate"];
     if e.is_null() {
         return Ok(());

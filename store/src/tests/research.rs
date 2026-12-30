@@ -322,16 +322,8 @@ fn taking_a_known_procedure_reuses_the_existing_local_key() {
 #[test]
 fn research_membership_tracks_the_purchase_even_when_the_journal_is_unchanged() {
     for stage in [
-        "inbox",
-        "review",
-        "planned",
-        "bid",
-        "submitted",
-        "won",
-        "executing",
-        "completed",
-        "skipped",
-        "lost",
+        "inbox", "review", "planned", "bid", "submitted", "won", "executing", "completed",
+        "skipped", "lost",
     ] {
         let mut db = db();
         let mut item = card();
@@ -347,10 +339,6 @@ fn research_membership_tracks_the_purchase_even_when_the_journal_is_unchanged() 
         let groups = handle(&mut db, "purchase_groups", key).unwrap();
         assert_eq!(research["items"][0]["purchase_stage"], stage);
         assert_eq!(research["items"][0]["in_research"], expected, "{stage}");
-        assert_eq!(
-            groups["items"][0]["in_research"],
-            i32::from(expected),
-            "{stage}"
-        );
+        assert_eq!(groups["items"][0]["in_research"], i32::from(expected), "{stage}");
     }
 }

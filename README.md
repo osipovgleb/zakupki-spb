@@ -109,8 +109,8 @@ docker compose exec -T mcp /mcp registry call detail_refresh '{"id":"867906"}'
 | --- | --- |
 | `feed_save`, `feed_exclude` | Сохранение из ленты, исключение тендера без журнала и возврат |
 | `board`, `card_save`, `purchase_save`, `card_history`, `workspace_search` | Карточки, решения, история и поиск. В `card_save` суммы задаются в копейках, в форме `purchase_save` строками в рублях |
-| `research_board`, `research_enqueue`, `research_get`, `research_update`, `research_reply`, `research_link` | Доска, очередь, журнал, перенос существующего комментария Kanzo и связь с отдельной закупкой |
-| `tender_item`, `order_status`, `personal_task`, `research_decline`, `tender_decide`, `bid_package` | План и фактическое состояние позиций, вопросы владельцу, обоснованный отказ, размещение и архив исследования, черновик заявки |
+| `research_board`, `research_enqueue`, `research_get`, `research_update`, `research_reply`, `research_link` | Доска, очередь, журнал с рекомендацией об участии, перенос существующего комментария Kanzo и связь с отдельной закупкой |
+| `tender_item`, `order_status`, `personal_task`, `tender_decide`, `bid_package` | План и фактическое состояние позиций, дела владельца, размещение и архив исследования, черновик заявки |
 | `purchase_groups`, `project_link`, `purchase_board_remove`, `archive_list`, `archive_task` | Размещения, исключения, архив и возврат задач |
 | `kanzo_boards`, `kanzo_board`, `kanzo_task`, `kanzo_publish`, `kanzo_update`, `task_context` | Список досок, фильтры задач, публикация общей карточки, редактирование задач и комментарии |
 | `kanzo_project_create`, `kanzo_project_update`, `kanzo_project_move`, `kanzo_project_delete` | Создание, настройка, порядок и удаление тематических досок |

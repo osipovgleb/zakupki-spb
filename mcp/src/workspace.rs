@@ -168,7 +168,6 @@ pub(super) fn public_result(op: &str, value: &mut Value) {
             | "research_enqueue"
             | "tender_item"
             | "personal_task"
-            | "research_decline"
             | "bid_package"
             | "order_status"
             | "tender_decide"

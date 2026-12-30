@@ -1,7 +1,7 @@
 // Active registry rows are disposable. Only an explicit save or research request
 // promotes one to a purchase with a shared task and journal.
 function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initial}) {
-  const phases = {queued:'В очереди',specs:'Изучение ТЗ',pricing:'Поиск цен',checking:'Проверка',ready:'На одобрении'};
+  const phases = {queued:'В очереди',specs:'Изучение ТЗ',pricing:'Поиск цен',checking:'Проверка',not_recommended:'Рекомендация · не участвовать',ready:'На одобрении'};
   const button=(text,onclick,cls='btn')=>el('button',{type:'button',class:cls,onclick},text);
   const label=(s,control)=>el('label',{},s,control);
   const money=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
@@ -782,7 +782,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
         continue;
       }
       const event=el('details',{class:'history-entry study-event'},
-        el('summary',{},el('small',{},[entry.comment?'Комментарий':phases[entry.phase],time].join(' · ')),
+        el('summary',{},el('small',{},[entry.comment?'Комментарий':phases[entry.phase],historyAuthor(entry.actor),time].join(' · ')),
           briefLine(entry.note,110)),journalNote(entry.note));
       event.dataset.version=entry.revision||entry.recorded_at;
       if(entry.estimate)event.append(el('small',{},'Цены '+entry.estimate.priced+' из '+entry.estimate.total+' · расходы '+cents(entry.estimate.cost_kopecks)));
@@ -805,6 +805,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     else if(!view.inline)box.prepend(flow.act('Вернуть из архива',()=>flow.transition(r,'restore'),'btn primary task-primary'));
     if(r.reason)box.append(el('p',{},r.reason));
     if(!view.controls)box.append(controls);
+    if(r.stage_change)box.append(el('small',{class:'study-change'},purchaseChange(r.stage_change,catalog.stageTitle)));
     if(!view.inline&&r.max_sum)box.append(el('p',{},'Начальная цена '+money(r.max_sum)+(r.deadline?' · до '+local(at(r.deadline),true)+' МСК':'')));
     if(r.estimate)box.append(el('details',{class:'study-breakdown',open:!view.inline},el('summary',{},'Как посчитано'),result(r,true),
       el('p',{},'Оферта '+cents(r.estimate.bid_kopecks)+' · Расходы '+cents(r.estimate.cost_kopecks)+' · Позиций '+r.estimate.priced+' из '+r.estimate.total)));

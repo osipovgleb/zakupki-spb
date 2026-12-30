@@ -24,7 +24,19 @@ test('journal summary distinguishes unfinished costs from the recorded decision'
   assert.equal(app.researchExcerpt({...r,phase:'queued'}),'');
   const rows=Object.fromEntries(app.researchFacts(r));
   assert.match(rows['Карточка'],/решение не записано/);
+  assert.match(Object.fromEntries(app.researchFacts({...r,purchase_stage:'skipped'}))['Карточка'],/пропускаем/);
   assert.equal(rows['Смета'],'Не заполнена');
   assert.ok(!('Связи' in rows));
   assert.match(Object.fromEntries(app.researchFacts({...r,estimate:{total:4,priced:2}}))['Смета'],/2 из 4/);
+});
+
+test('status history identifies the writer without guessing the author of older records',()=>{
+  app.ZakazLocale={fullTime:s=>'МСК '+s};
+  const title=s=>({skipped:'Пропускаем',inbox:'Входящие'})[s];
+  const c={revision:2,previous_stage:'inbox',stage:'skipped',recorded_at:'07:52'};
+  assert.equal(app.purchaseChange(c,title),'Входящие → Пропускаем · Автор неизвестен · МСК 07:52');
+  assert.equal(app.purchaseChange({...c,actor:{kind:'ui'}},title),'Входящие → Пропускаем · Пользователь · МСК 07:52');
+  assert.match(app.purchaseChange({...c,previous_stage:'skipped',actor:{kind:'agent',name:'Сметчик'}},title),/^Правка · Пропускаем · Агент «Сметчик»/);
+  assert.equal(app.historyAuthor({kind:'system'}),'Приложение');
+  assert.equal(app.historyAuthor({kind:'mcp',name:'Главный'}),'Клиент MCP');
 });

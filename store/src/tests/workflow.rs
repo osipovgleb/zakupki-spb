@@ -24,16 +24,157 @@ fn decide(db: &mut sqlite::Sqlite, action: &str) -> anyhow::Result<Value> {
 }
 
 #[test]
-fn declining_a_tender_attributes_the_card_and_decision_to_the_same_writer() {
+fn negative_recommendation_keeps_the_tender_and_plan_active_until_the_owner_decides() {
+    let mut db = db();
+    study(&mut db, "123");
+    let mut item = line();
+    item["unit_kopecks"] = Value::Null;
+    handle(&mut db, "tender_item", item).unwrap();
+    let mut report = json!({"profile":"office","id":"123","revision":2,"phase":"not_recommended",
+        "note":"Не участвовать. Срок доставки длиннее срока поставки.",
+        "next_action":"Пересмотреть при переносе срока поставки.",
+        "estimate":{"total":1,"priced":0,"bid_kopecks":6000,"cost_kopecks":100,"overhead_included":false}});
+    assert!(handle_from(&mut db, "research_update", report.clone(), "mcp").is_err());
+    report["risks"] = json!("Просрочка поставки");
+    handle_from(&mut db, "research_update", report.clone(), "mcp").unwrap();
+    assert!(handle_from(&mut db, "research_update", report, "mcp").is_err());
+    let r = get(&mut db);
+    assert_eq!(r["phase"], "not_recommended");
+    assert_eq!(r["history"][0]["actor"]["kind"], "mcp");
+    assert_eq!(r["history"][0]["risks"], "Просрочка поставки");
+    assert_eq!(r["stage_change"]["stage"], "review");
+    assert!(r["forecast"].is_null());
+    assert_eq!(r["archived"], false);
+    assert_eq!(r["waiting"], false);
+    assert_eq!(r["personal_tasks"], json!([]));
+    assert_eq!(r["related_purchases"][0]["plan"]["status"], "planned");
+    let board = handle(&mut db, "research_board", json!({})).unwrap();
+    assert_eq!(board["items"][0]["phase"], "not_recommended");
+    assert_eq!(board["items"][0]["in_research"], true);
+    assert_eq!(board["items"][0]["open_tasks"], 0);
+    assert!(decide(&mut db, "approved").is_err());
+    assert_eq!(decide(&mut db, "rejected").unwrap()["archived"], true);
+    decide(&mut db, "restore").unwrap();
+    assert_eq!(get(&mut db)["phase"], "checking");
+    assert_eq!(
+        get(&mut db)["related_purchases"][0]["plan"]["status"],
+        "planned"
+    );
+}
+
+#[test]
+fn owner_can_override_negative_advice_only_with_a_complete_costed_plan() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(&mut db, "tender_item", line()).unwrap();
+    let mut report = json!({"profile":"office","id":"123","revision":2,"phase":"not_recommended",
+        "note":"Слишком низкая рентабельность","risks":"Любая замена даст убыток",
+        "next_action":"Пересмотреть при снижении цены",
+        "estimate":{"total":1,"priced":1,"bid_kopecks":3020,"cost_kopecks":3000,"overhead_included":false}});
+    handle(&mut db, "research_update", report.clone()).unwrap();
+    assert!(decide(&mut db, "approved").is_err());
+    report["revision"] = json!(3);
+    report["estimate"]["overhead_included"] = json!(true);
+    handle(&mut db, "research_update", report).unwrap();
+    let r = decide(&mut db, "approved").unwrap();
+    assert_eq!(r["workflow"], "approved");
+    assert_eq!(r["history"][1]["phase"], "not_recommended");
+    assert_eq!(r["followup"], "package");
+}
+
+#[test]
+fn changing_the_plan_reopens_a_negative_recommendation_even_without_an_estimate() {
+    let mut db = db();
+    study(&mut db, "123");
+    handle(
+        &mut db,
+        "research_update",
+        json!({"profile":"office","id":"123","revision":1,
+        "phase":"not_recommended","note":"Товар снят с производства","risks":"Срыв поставки",
+        "next_action":"Пересмотреть при наличии аналога"}),
+    )
+    .unwrap();
+    handle(&mut db, "tender_item", line()).unwrap();
+    let r = get(&mut db);
+    assert_eq!(r["phase"], "pricing");
+    assert_eq!(r["history"][1]["phase"], "not_recommended");
+}
+
+#[test]
+fn agents_cannot_turn_research_into_a_refusal_or_a_task_to_close_it() {
+    let mut db = db();
+    study(&mut db, "123");
+    for action in ["unviable", "rejected", "archived", "cancelled", "expired"] {
+        let req = json!({"profile":"office","id":"123","revision":1,"action":action,"reason":"Нет в наличии"});
+        assert!(
+            handle_from(&mut db, "tender_decide", req, "mcp/writer").is_err(),
+            "{action}"
+        );
+    }
+    let mut task = json!({"profile":"office","id":"123","key":"check","blocking":true});
+    for text in [
+        "Оформите в «Исследованиях» отказ и архивируйте карточку",
+        "До 12:00 закройте исследование как нецелесообразное",
+        "Оформить отказ от участия",
+        "Оформите в «Исследованиях» отказ по карточке",
+        "Отменить задачу исследования",
+        "Отказаться от участия в тендере",
+        "Принять решение об участии",
+        "Повторить research_decline вручную",
+    ] {
+        task["text"] = json!(text);
+        assert!(
+            handle_from(&mut db, "personal_task", task.clone(), "mcp").is_err(),
+            "{text}"
+        );
+    }
+    assert_eq!(get(&mut db)["waiting"], false);
+    assert_eq!(get(&mut db)["events"], json!([]));
+    task["text"] = json!("Связаться с заказчиком и уточнить размеры жилетов");
+    task["reason"] = json!("Иначе возможен отказ в приёмке");
+    handle_from(&mut db, "personal_task", task, "mcp").unwrap();
+    assert_eq!(get(&mut db)["waiting"], true);
+}
+
+#[test]
+fn practical_owner_actions_and_manual_tasks_stay_available() {
+    let mut db = db();
+    study(&mut db, "123");
+    for (key, text) in [
+        ("doc", "Дополнить документ и добавить его в архив заявки"),
+        ("prices", "Проверить, не изменились ли цены"),
+        ("links", "Собрать ссылки на закупку материалов"),
+    ] {
+        handle_from(
+            &mut db,
+            "personal_task",
+            json!({"profile":"office","id":"123","key":key,"text":text}),
+            "mcp",
+        )
+        .unwrap();
+    }
+    handle_from(
+        &mut db,
+        "personal_task",
+        json!({"profile":"office","id":"123","key":"mine","text":"Закрыть исследование"}),
+        "ui",
+    )
+    .unwrap();
+    assert_eq!(get(&mut db)["open_tasks"], 4);
+    assert_eq!(get(&mut db)["waiting"], false);
+}
+
+#[test]
+fn declining_a_tender_attributes_the_card_and_decision_to_the_owner() {
     let mut db = db();
     let r = study(&mut db, "123");
     let rejected = handle_from(
         &mut db, "tender_decide",
         json!({"profile":"office","id":"123","revision":r["revision"],"action":"unviable","reason":"Превышен бюджет"}),
-        "mcp",
+        "ui",
     ).unwrap();
     assert_eq!(rejected["stage_change"]["stage"], "skipped");
-    assert_eq!(rejected["stage_change"]["actor"]["kind"], "mcp");
+    assert_eq!(rejected["stage_change"]["actor"]["kind"], "ui");
     assert_eq!(
         rejected["history"][0]["actor"],
         rejected["stage_change"]["actor"]

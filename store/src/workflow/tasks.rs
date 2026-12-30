@@ -1,5 +1,44 @@
 use super::*;
 
+// Older conversations can still ask the owner to finish the agent's work.
+// Check the action only. A reason can legitimately mention a risk of refusal.
+fn asks_to_close_study(text: &str) -> bool {
+    let text = text.to_lowercase();
+    if text.contains("research_decline") || text.contains("tender_decide") {
+        return true;
+    }
+    let words: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    (0..words.len()).any(|i| match &words[i..] {
+        [verb, "отказ", ..] | [verb, "в", "исследованиях", "отказ", ..] => {
+            ["оформи", "отмет", "подтверди"]
+                .iter()
+                .any(|v| verb.starts_with(v))
+        }
+        ["отказаться" | "откажитесь", "от", "участия", ..]
+        | ["принять" | "примите", "решение", "об", "участии", ..]
+        | ["тендер" | "исследование" | "карточку", "в", "архив", ..] => {
+            true
+        }
+        [verb, "тендер" | "исследование" | "карточку" | "задачу", ..] => {
+            [
+                "архивир",
+                "заархивир",
+                "закры",
+                "закрой",
+                "отклони",
+                "заверши",
+                "отмени",
+            ]
+            .iter()
+            .any(|v| verb.starts_with(v))
+        }
+        _ => false,
+    })
+}
+
 pub(super) fn save(db: &Connection, p: &str, id: &str, t: PersonalTask) -> Result<Value> {
     let priority = t.priority.as_deref().unwrap_or("normal");
     ensure!(
@@ -11,6 +50,19 @@ pub(super) fn save(db: &Connection, p: &str, id: &str, t: PersonalTask) -> Resul
                 && chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_ok()),
         bad("Проверьте ключ, действие, приоритет и время по Москве")
     );
+    if asks_to_close_study(&t.text) {
+        let manual: bool = db.query_row(
+            "SELECT json_extract(actor,'$.kind') IS 'ui' FROM request_author",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            manual,
+            bad(
+                "Не поручайте владельцу закрытие исследования. Сохраните рекомендацию через research_update. Для отрицательной рекомендации используйте phase=not_recommended."
+            )
+        );
+    }
     let previous = db
         .query_row(
             "SELECT n.note,n.revision,n.state,n.text FROM personal_tasks a JOIN notes n USING(note)

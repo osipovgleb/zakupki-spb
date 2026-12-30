@@ -1,4 +1,22 @@
 // A chat reply, a journal entry and the purchase decision are independent.
+function historyAuthor(actor){
+  switch(actor?.kind){
+    case 'ui':return 'Пользователь';
+    case 'agent':return actor.name?'Агент «'+actor.name+'»':'Агент';
+    case 'mcp':return 'Клиент MCP';
+    case 'system':return 'Приложение';
+    default:return 'Автор неизвестен';
+  }
+}
+
+function purchaseChange(change,stageTitle){
+  const before=change.previous_stage;
+  const stage=stageTitle(change.stage);
+  const event=change.revision===1?'Создание · '+stage:
+    before&&before!==change.stage?stageTitle(before)+' → '+stage:'Правка · '+stage;
+  return [event,historyAuthor(change.actor),globalThis.ZakazLocale.fullTime(change.recorded_at)].join(' · ');
+}
+
 function researchExcerpt(record){
   if(record.comment||record.phase==='queued')return '';
   const line=record.note?.trim().split('\n',1)[0].replace(/^#{1,6}\s+/,'').replaceAll('**','')||'';
@@ -10,7 +28,8 @@ function researchFacts(r){
   const rows=[];
   if(r.purchase_revision){
     const change=r.purchase_revision===1?'Без правок после создания':'Версия '+r.purchase_revision;
-    rows.push(['Карточка',change+' · '+(r.has_decision?'решение записано':'решение не записано')]);
+    const decision=r.purchase_stage==='skipped'?'пропускаем':r.has_decision?'решение записано':'решение не записано';
+    rows.push(['Карточка',change+' · '+decision]);
   }
   const e=r.estimate;
   rows.push(['Смета',!e?'Не заполнена':('Оценено '+e.priced+' из '+e.total+

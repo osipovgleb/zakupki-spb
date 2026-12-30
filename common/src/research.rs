@@ -8,6 +8,8 @@ pub enum Phase {
     Specs,
     Pricing,
     Checking,
+    /// Final advice against participation. No refusal, archive or contract change.
+    NotRecommended,
     Ready,
 }
 
@@ -39,10 +41,10 @@ pub struct ResearchUpdate {
     pub note: String,
     /// Main risks, an empty string clears resolved risks. Omission preserves them.
     pub risks: Option<String>,
-    /// What to check next. Required until ready.
+    /// What to check next. For not_recommended, the condition for reconsideration.
     pub next_action: Option<String>,
     /// For a desktop lead's final intermediate step only. Exact saved agent name from agents.
-    /// Describe the specialist's work in next_action. Do not delegate a ready decision.
+    /// Describe the specialist's work in next_action. Do not delegate a final recommendation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delegate_to: Option<String>,
     /// Cumulative snapshot. Omission preserves the previous estimate.

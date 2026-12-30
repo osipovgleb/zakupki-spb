@@ -340,9 +340,10 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
       if(record)boardFields.editor(pane,'purchases',card.id);
       fit(note);
       if(history){
+        const changes=new Map(history.changes?.map(c=>[c.revision,c]));
         pane.append(el('section',{class:'section purchase-section'},el('h3',{},'История изменений'),
           ...history.items.map(v=>el('div',{class:'history-entry'},
-            el('small',{},date(v.recorded_at)+' · '+stages[v.stage]),el('div',{},v.title),
+            el('small',{},purchaseChange(changes.get(v.revision)||v,s=>stages[s])),el('div',{},v.title),
             v.decision?el('p',{},v.decision):null,v.result?.summary?el('p',{},v.result.summary):null,
             el('div',{},[v.result?.revenue_kopecks!=null?'Выручка '+money(v.result.revenue_kopecks):'',v.result?.cost_kopecks!=null?'Затраты '+money(v.result.cost_kopecks):''].filter(Boolean).join(' · ')),
             actions(safeLink('Источник',v.url),safeLink('Решение',v.decision_url),safeLink('Акт',v.result?.evidence_url))))));
