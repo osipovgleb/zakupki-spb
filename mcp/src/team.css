@@ -29,8 +29,19 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 .note-date svg{height:14px;width:14px}
 .note-links-field{display:grid;gap:6px;margin-top:14px}
 .note-links-field .team-line{flex-wrap:nowrap}
-#purchase-dialog .note-links-field select{flex:1;min-width:0}
-#purchase-dialog .note-links .team-link{margin-left:auto;color:var(--link);padding:4px 7px}
+.note-drawer-body .note-links-field select{flex:1;min-width:0}
+.note-drawer-body .note-links .team-link{margin-left:auto;color:var(--link);padding:4px 7px}
+.note-drawer-title{margin:0;font-size:16px;font-weight:600}
+#panel .note-drawer-body[hidden],#panel .note-drawer-title[hidden],
+#panel.note-drawer>:is(.body:not(.note-drawer-body),.task-agent-chat),
+#panel.note-drawer .top :is(#p-key,#p-project,#p-delete){display:none}
+.note-drawer-body form{display:grid;gap:14px}
+.note-drawer-body .field{min-width:0;max-width:100%;color:var(--text)}
+.note-drawer-body textarea{width:100%;resize:vertical}
+.note-drawer-body .note-links-field{margin-top:0}
+.note-drawer-body .entity-actions{justify-content:flex-end}
+.note-drawer-status{margin:0;color:var(--danger);overflow-wrap:anywhere}
+.note-drawer-status:empty{display:none}
 #agents-nav{display:flex;align-items:center;border-radius:10px}
 #entities #agents-nav:has([aria-current=page]){background:var(--active)}
 #entities #agents-nav>[aria-current=page]{background:transparent}

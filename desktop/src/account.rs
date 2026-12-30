@@ -92,6 +92,10 @@ impl Server {
     }
 }
 
+pub(crate) fn speed_id(id: &str) -> &str {
+    if id == "fast" { "priority" } else { id }
+}
+
 fn model_info(m: &Value) -> Option<Value> {
     let name = m["model"]
         .as_str()
@@ -102,23 +106,24 @@ fn model_info(m: &Value) -> Option<Value> {
         .flatten()
         .filter_map(|e| e["reasoningEffort"].as_str())
         .collect();
-    let mut tiers: Vec<_> = m["serviceTiers"]
+    let listed = m["serviceTiers"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["id"].is_string())
-        .map(|t| json!({"id":t["id"],"name":t["name"]}))
+        .filter_map(|tier| Some((tier["id"].as_str()?, tier["name"].as_str())));
+    let additional = m["additionalSpeedTiers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|id| (id, Some(id)));
+    let mut seen = std::collections::HashSet::new();
+    let tiers: Vec<_> = listed
+        .chain(additional)
+        .map(|(id, name)| (speed_id(id), name))
+        .filter(|(id, _)| seen.insert(*id))
+        .map(|(id, name)| json!({"id":id,"name":name}))
         .collect();
-    if tiers.is_empty() {
-        for id in m["additionalSpeedTiers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            tiers.push(json!({"id":if id=="fast" {"priority"}else{id},"name":id}));
-        }
-    }
     Some(
         json!({"id":name,"default":m["isDefault"]==true,"efforts":efforts,"speeds":tiers,
         "effort":m["defaultReasoningEffort"],"speed":m["defaultServiceTier"],
@@ -218,9 +223,14 @@ mod tests {
     use super::*;
     #[test]
     fn keeps_dynamic_efforts_and_speed_identifiers() {
-        let m=model_info(&json!({"model":"test","supportedReasoningEfforts":[{"reasoningEffort":"future"}],"serviceTiers":[{"id":"priority","name":"Fast"}],"multiAgentVersion":"disabled"})).unwrap();
+        let m=model_info(&json!({"model":"test","supportedReasoningEfforts":[{"reasoningEffort":"future"}],
+            "serviceTiers":[{"id":"priority","name":"Fast"}],"additionalSpeedTiers":["fast","ultrafast"],
+            "multiAgentVersion":"disabled"})).unwrap();
         assert_eq!(m["efforts"][0], "future");
-        assert_eq!(m["speeds"][0]["id"], "priority");
+        assert_eq!(
+            m["speeds"],
+            json!([{"id":"priority","name":"Fast"},{"id":"ultrafast","name":"ultrafast"}])
+        );
         assert_eq!(m["subagents"], false);
         assert!(model_info(&json!({"model":"old","hidden":true})).is_none());
     }

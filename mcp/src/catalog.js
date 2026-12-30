@@ -71,7 +71,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     create.hidden=kind==='prices';
     const purchases=kind==='purchases';
     create.replaceChildren(icon('plus'),purchases?'Закупка':'Загрузить документ');
-    create.onclick=purchases?()=>edit(null,{standalone:true}):uploadDocument;
+    create.onclick=purchases?()=>edit(null,{standalone:true}):()=>uploadDocument();
     back.hidden=kind!=='prices';
     rows.replaceChildren(el('div',{class:'note'},'Загрузка…'));
     try {
@@ -97,7 +97,8 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   function summaryFor(kind,item){
     const ref=item.id?'№ '+item.id:'Без закупки';
     if(kind==='prices')return [item.name,item.sku+' · '+item.as_of,money(item.unit_kopecks)+' / '+item.unit];
-    if(kind==='contracts')return [item.filename||item.title,[item.filename&&item.title,ref,item.summary].filter(Boolean).join(' · '),docs.kinds[item.kind]||stages[item.stage]];
+    if(kind==='contracts')return [item.filename||item.title,[item.filename&&item.title,ref,item.summary].filter(Boolean).join(' · '),
+      item.kind&&item.kind!=='other'?docs.kinds[item.kind]:stages[item.stage]];
     return [item.title,[item.id&&!item.id.startsWith('manual-')?ref:'',item.price_kopecks!=null?money(item.price_kopecks):'',
       item.delivery_date&&'Доставка '+item.delivery_date.split('-').reverse().join('.'),item.decision||item.summary].filter(Boolean).join(' · '),stages[item.stage]];
   }
@@ -352,29 +353,105 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     focus(searchBox);await show(0);
   }
 
-  function documentForm(item={}, label='Загрузить'){
-    const type=el('select',{class:'field',name:'kind'});
-    for(const [key,name] of Object.entries(docs.kinds))type.add(new Option(name,key));
-    type.value=item.id?'contract':'other';
-    return el('form',{'data-doc-upload':'','data-purchase':item.id},
-      field('Тип документа',type),field('Файл до 1 ГиБ',filePicker(el('input',{name:'file',type:'file',required:true}))),
-      actions(submit(label)),el('p',{'data-upload-status':'',role:'status'}));
+  const chooseFile=()=>el('input',{name:'file',type:'file','aria-label':'Выбрать файл'});
+  const tooMany=()=>msg('Выберите один файл для создания документа.');
+  async function refreshDocuments(){
+    await list();
+    if(state.task)await updateLink();
+  }
+  function uploadDocument(item={},initialFile=null){
+    const pane=view('Новый документ');
+    const source=chooseFile(),picker=filePicker(source);
+    const title=input('title','',{required:true,maxlength:255});
+    const save=submit('Создать документ');
+    const status=el('p',{role:'status'});
+    const fields=el('div',{class:'document-name-fields',hidden:true},field('Название документа',title),actions(save));
+    const form=el('form',{},picker,fields,status);
+    pane.append(form);
+    let selected;
+    const pickFile=file=>{
+      if(!file||save.disabled)return;
+      selected=file;status.textContent='';
+      picker.querySelector('.file-name').textContent=file.name;
+      picker.querySelector('.btn').textContent='Заменить файл';
+      title.value=docs.nameOf(file);
+      fields.hidden=false;focus(title);
+    };
+    source.onchange=()=>pickFile(source.files[0]);
+    docs.bindDrop(pane,()=>current(pane)&&!save.disabled,pickFile,tooMany);
+    if(initialFile)pickFile(initialFile);
+    else source.focus();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(save.disabled||!selected)return;
+      save.disabled=source.disabled=title.disabled=true;
+      status.textContent='Документ сохраняется…';
+      let saved;
+      try{saved=await docs.upload(selected,{title:title.value,purchase:item.id});}
+      catch(error){
+        status.textContent=error.message;
+        save.disabled=source.disabled=title.disabled=false;
+        return;
+      }
+      if(current(pane)){
+        if(item.id){dialog.close();toast('Документ добавлен');}
+        else await documentDetails(saved);
+      }
+      await refreshDocuments().catch(error=>toast(error.message));
+    };
   }
 
-  function uploadDocument(){
-    const pane=view('Загрузить документ');
-    const form=documentForm();
-    pane.append(form);
-    docs.bind(form,async saved=>{
-      if(current(pane))await documentDetails(saved);
-      await list();
-    });
+  function addDocument(item,file=null){
+    if(file)return uploadDocument(item,file);
+    const pane=view('Добавить документ');
+    pane.classList.add('purchase-picker');
+    const searchBox=input('query','',{type:'search',class:'workspace-filter',placeholder:'Поиск документов',
+      'aria-label':'Поиск документов',maxlength:200,autocomplete:'off'});
+    const source=chooseFile();
+    const listBox=el('div',{class:'results'});
+    pane.append(searchBox,listBox,actions(filePicker(source)));
+    const createFile=selected=>{if(selected&&current(pane)&&!linking)uploadDocument(item,selected);};
+    source.onchange=()=>createFile(source.files[0]);
+    docs.bindDrop(pane,()=>current(pane)&&!linking,createFile,tooMany);
+    let request=0,timer,linking=false;
+    async function attach(row){
+      if(linking||!current(pane))return;
+      linking=true;msg('');
+      try{
+        await call('document_link',{document:row.document,revision:row.revision,id:item.id});
+      }catch(error){
+        if(current(pane))warning(error);
+        linking=false;return;
+      }
+      if(current(pane)){dialog.close();toast('Документ добавлен');}
+      await refreshDocuments().catch(error=>toast(error.message));
+    }
+    async function load(offset=0){
+      const token=++request;
+      try{
+        const {contracts}=await call('workspace_search',{kind:'contracts',query:searchBox.value.trim(),offset});
+        if(token!==request||!current(pane))return;
+        if(!offset)listBox.replaceChildren();
+        listBox.querySelector('.more-entities')?.remove();
+        for(const row of contracts.items){
+          if(!row.document||row.id===item.id)continue;
+          const previous=row.id?(row.title||'Закупка № '+row.id):'';
+          listBox.append(catalogResult(art('contracts'),row.filename,previous,row.id?'Перенести сюда':null,()=>attach(row)));
+        }
+        if(contracts.next_offset!=null)listBox.append(btn('Показать ещё',()=>load(contracts.next_offset),'btn more-entities'));
+        if(!listBox.children.length)listBox.append(el('p',{},'Документы для добавления не найдены'));
+      }catch(error){if(token===request&&current(pane))warning(error);}
+    }
+    searchBox.oninput=()=>{
+      request++;clearTimeout(timer);listBox.replaceChildren();timer=setTimeout(()=>load(),140);
+    };
+    focus(searchBox);load();
   }
 
   async function documentDetails(item){
     const pane=view('Документ');
     const download=el('a',{href:docs.fileUrl(item),download:item.filename},item.filename);
-    const label=[docs.kinds[item.kind],item.size_bytes&&docs.size(item.size_bytes)].filter(Boolean).join(' · ');
+    const label=[item.kind!=='other'&&docs.kinds[item.kind],item.size_bytes&&docs.size(item.size_bytes)].filter(Boolean).join(' · ');
     pane.append(el('h3',{},item.filename),el('p',{},label),download);
     const bind=btn(item.id?'Изменить связь':'Привязать к закупке',()=>choosePurchase({
       title:'К какой закупке привязать документ?',
@@ -402,12 +479,11 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   async function files(item){
     const pane=view('Договоры и документы');
     const listBox=el('ul',{class:'document-list'});
-    const form=documentForm(item,'Прикрепить');
     const more=btn('Ещё документы',()=>load(more.dataset.offset));more.hidden=true;
     const headline=el('strong',{},item.title||'');
     const links=actions(btn('Решение и результат',()=>edit(item)));
     if(openPurchase)links.append(btn('Закупка',()=>openPurchase(item)));
-    pane.append(headline,links,listBox,more,form);
+    pane.append(headline,links,listBox,more,actions(btn('Добавить документ',()=>addDocument(item))));
     let all=[];
     async function load(offset=0){
       try {
@@ -429,9 +505,9 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
         more.dataset.offset=page.next_offset;
       }catch(error){if(current(pane))warning(error);}
     }
-    docs.bind(form,async()=>{await load();await list();if(state.task)await updateLink();});
     await load();
   }
+  docs.bindDrop(catalog,()=>active==='contracts'&&!dialog.open,file=>uploadDocument({},file),()=>toast('Перетащите один файл за раз.'));
   async function activate(kind,item){
     if(kind==='contracts')return item.document?documentDetails(item):files(item);
     if(kind==='prices'){
@@ -454,6 +530,6 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     else if(section==='contracts'&&id)files({id});
     else if(Object.hasOwn(sections,section))browse(section);
   }
-  return {browse,leave,edit,files,list,choosePurchase,stageTitle:stage=>stages[stage],
+  return {browse,leave,edit,files,list,choosePurchase,addDocument,stageTitle:stage=>stages[stage],
     setPurchaseOpener:handler=>{openPurchase=handler;},setPurchasesBoardOpener:handler=>{openPurchasesBoard=handler;}};
 }

@@ -329,7 +329,7 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     };
     let model_options = json!({
         "effort":saved_options["effort"].as_str().unwrap_or_default(),
-        "speed":saved_options["speed"].as_str().unwrap_or_default(),
+        "speed":account::speed_id(saved_options["speed"].as_str().unwrap_or_default()),
     });
     // Delegation and Mac access are per-turn choices, not saved model options.
     let mut options = model_options.clone();
@@ -551,13 +551,23 @@ mod tests {
 
     #[test]
     fn settings_are_applied_to_each_turn() -> Result<()> {
-        let model = json!({"efforts":["low","high"],"speeds":[{"id":"priority"}]});
-        let options = json!({"effort":"high","speed":"priority"});
-        check_selection(&model, &options)?;
+        let model =
+            json!({"efforts":["low","high"],"speeds":[{"id":"priority"},{"id":"ultrafast"}]});
+        for speed in ["default", "priority", "ultrafast"] {
+            let options = json!({"effort":"high","speed":speed});
+            check_selection(&model, &options)?;
+            let turn = turn_request("t", "тест", &options);
+            assert_eq!(turn["params"]["effort"], "high");
+            assert_eq!(turn["params"]["serviceTierForTurn"], speed);
+        }
         assert!(check_selection(&model, &json!({"speed":"missing"})).is_err());
-        let turn = turn_request("t", "тест", &options);
-        assert_eq!(turn["params"]["effort"], "high");
-        assert_eq!(turn["params"]["serviceTierForTurn"], "priority");
+        assert!(
+            check_selection(
+                &json!({"speeds":[{"id":"priority"}]}),
+                &json!({"speed":"ultrafast"})
+            )
+            .is_err()
+        );
         assert!(
             turn_request("t", "тест", &json!({}))["params"]
                 .get("effort")

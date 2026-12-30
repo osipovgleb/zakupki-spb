@@ -37,6 +37,27 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   const noteFields=new Set(['note','revision','text','reminder','state']);
   const host=el('section',{id:'team-page',hidden:true});
   main.append(host);
+  const cardPanel=$('#panel');
+  const noteTitle=el('h2',{id:'note-drawer-title',class:'note-drawer-title',hidden:true});
+  const noteDrawer=el('div',{class:'body note-drawer-body',hidden:true,role:'region','aria-labelledby':'note-drawer-title'});
+  $('#p-key').before(noteTitle);
+  cardPanel.append(noteDrawer);
+  let openedNote=null;
+  function closeNote(){
+    if(noteDrawer.hidden)return;
+    openedNote=null;
+    noteTitle.hidden=noteDrawer.hidden=true;
+    noteDrawer.replaceChildren();
+    cardPanel.classList.remove('shown','note-drawer');
+    cardPanel.setAttribute('aria-hidden','true');
+    document.querySelectorAll('.card.open').forEach(node=>node.classList.remove('open'));
+  }
+  new MutationObserver(()=>{
+    if(cardPanel.getAttribute('aria-hidden')==='true')closeNote();
+  }).observe(cardPanel,{attributes:true,attributeFilter:['aria-hidden']});
+  document.addEventListener('pointerdown',e=>{
+    if(!noteDrawer.hidden&&e.button===0&&!e.target.closest('#panel,.card,.menu,.search-dialog'))closeNote();
+  });
   const createEntry=(id,title,onclick,attributes={})=>el('button',
     {type:'button',id,class:'btn primary create-entry',onclick,...attributes},icon('plus'),title);
   const createNote=createEntry('new-note','Заметка',()=>editNote(),{hidden:true});
@@ -65,6 +86,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     main.classList.remove('team-active','notes-active');
     host.hidden=true;host.replaceChildren();
     if(wasNotes){
+      closeNote();
       if(noteMenuButton)closeMenu();
       notesFilter=$('#filter').value;$('#filter').value=boardFilter;paintQuery($('#filter'));
       createNote.hidden=notesStatus.hidden=true;
@@ -77,6 +99,9 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   $('#new-project-toggle').addEventListener('click',leave);
   window.addEventListener('hashchange',leave);
   document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!noteDrawer.hidden&&!noteMenuButton&&!dialog.open&&$('#search-dialog').hidden&&$('#settings-dialog').hidden){
+      e.preventDefault();e.stopPropagation();closeNote();return;
+    }
     if(!active||dialog.open||!$('#search-dialog').hidden||!$('#settings-dialog').hidden||e.metaKey||e.ctrlKey||e.target.closest('input,select,textarea'))return;
     if(active==='notes'){
       if(e.key==='n'&&editor&&!createNote.disabled){e.preventDefault();e.stopPropagation();editNote();}
@@ -261,6 +286,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     const node=boardCard(task,...args);
     if(task.id>=0||active!=='notes')return node;
     const n=notes.find(note=>note.note===-task.id);
+    node.classList.toggle('open',openedNote===n.note);
     node.querySelector('.num')?.remove();
     node.querySelector(':scope > .status-icon')?.replaceWith(noteStatusIcon(task.status));
     if(!editor)node.draggable=false;
@@ -296,7 +322,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     return node;
   };
   openTask=(id,...args)=>{
-    if(id>=0||active!=='notes')return boardOpen(id,...args);
+    if(id>=0||active!=='notes'){closeNote();return boardOpen(id,...args);}
     const note=notes.find(row=>row.note===-id);
     if(editor&&note){clearSelection();editNote(note);}
     return Promise.resolve();
@@ -333,8 +359,17 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   }
   function editNote(n={state:'inbox',revision:0,text:''}){
     if(noteMenuButton)closeMenu();
-    open(n.note?'Заметка':'Новая заметка');
+    if(dialog.open)dialog.close();
+    if(state.task)closeTask();
+    openedNote=n.note??null;
+    document.querySelectorAll('.card.open').forEach(node=>node.classList.remove('open'));
+    if(n.note)document.querySelectorAll(`.card[data-id="${-n.note}"]`).forEach(node=>node.classList.add('open'));
+    noteTitle.textContent=n.note?'Заметка':'Новая заметка';
+    noteTitle.hidden=noteDrawer.hidden=false;
+    cardPanel.classList.add('shown','note-drawer');
+    cardPanel.setAttribute('aria-hidden','false');
     const text=el('textarea',{class:'field',required:true,maxlength:4000,rows:4,'aria-label':'Текст заметки'},n.text);
+    const status=el('p',{class:'note-drawer-status',role:'status'});
     const date=timeInput(n.reminder);
     const stage=el('select',{class:'field'});
     for(const [id,title] of Object.entries(stateNames))stage.add(new Option(title,id));
@@ -382,24 +417,26 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       remove.disabled=true;
       try{
         await personal('note_delete',{note:n.note,revision:n.revision});
-        notes=notes.filter(x=>x.note!==n.note);setCount();drawNotes();if(text.isConnected)dialog.close();
-      }catch(e){msg(message(e));}finally{remove.disabled=false;}
+        notes=notes.filter(x=>x.note!==n.note);setCount();if(active==='notes')drawNotes();
+        if(text.isConnected)closeNote();
+      }catch(e){status.textContent=message(e);}finally{remove.disabled=false;}
     }):null;
     const form=el('form',{},field('Текст',text),field('Колонка',stage),field('Вернуться · МСК, необязательно',date),
       el('div',{class:'note-links-field'},muted('Связанные закупки'),linked,row(chooser,add)),
-      el('div',{class:'entity-actions'},save,remove));
+      status,el('div',{class:'entity-actions'},save,remove));
     form.onsubmit=async e=>{
       e.preventDefault();save.disabled=true;
       try{
         await saveNote({note:n.note,revision:n.revision,text:text.value.trim(),reminder:date.value||null,
           state:stage.value,purchases:Array.from(attached.values())});
-        if(text.isConnected)dialog.close();
-      }catch(err){msg(message(err));}finally{save.disabled=false;}
+        if(text.isConnected)closeNote();
+      }catch(err){status.textContent=message(err);}finally{save.disabled=false;}
     };
     const custom=el('div',{});
-    body.append(form,custom);
+    noteDrawer.replaceChildren(form,custom);
+    noteDrawer.scrollTop=0;
     if(n.note)boardFields.editor(custom,'notes',n.note);
-    text.focus();
+    text.focus({preventScroll:true});
   }
   function people(r,small=false){
     const team=researchCrew(r,chats);
@@ -413,7 +450,8 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       r.phase!=='ready'?'Расчёт не завершён':'Открыть чат';
     const crew=button('',e=>{
       e.stopPropagation();
-      if(team.length>1)inspect(r);else brief.conversation(lead,()=>inspect(r));
+      const task=r.links.find(link=>link.project==='zakupki')?.task||lead.task;
+      if(task&&brief.openTaskChat)brief.openTaskChat(task,lead);else brief.conversation(lead,()=>inspect(r));
     },'team-crew'+(running?' running':''));
     crew.title=title+' · '+text;
     crew.setAttribute('aria-label',crew.title);
@@ -462,7 +500,8 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
           for(const c of jobs.length?jobs:own.slice(0,1)){
             const r=index.byTask.get(c.task)||(c.research&&records.find(r=>teamKey(r)===teamKey(c.research)));
             const label=c.phase==='working'?c.progress||'В работе':c.phase==='question'?'Нужен ответ':c.phase==='error'?'Ошибка':'Последнее поручение';
-            const link=button('',()=>r?inspect(r):brief.conversation(c),'team-job');
+            const task=r?.links.find(link=>link.project==='zakupki')?.task||c.task;
+            const link=button('',()=>task&&brief.openTaskChat?brief.openTaskChat(task,c):brief.conversation(c),'team-job');
             link.append(el('span',{},r?.title||c.subject),muted([label,r&&phases[r.phase],c.helpers?'Субагентов за запрос · '+c.helpers:''].filter(Boolean).join(' · ')));
             work.append(link);
           }
@@ -547,7 +586,10 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     const task=r.links.find(l=>l.project==='zakupki')?.task;
     const panel=el('section',{class:'team-discussion'});
     const crew=researchCrew(r,chats);
-    if(crew.length)panel.append(...crew.map(c=>button(c.agent+' · '+(c.phase==='working'?c.progress||'В работе':'Открыть чат'),()=>brief.conversation(c,()=>inspect(r)),'btn')));
+    if(crew.length)panel.append(...crew.map(c=>button(c.agent+' · '+(c.phase==='working'?c.progress||'В работе':'Открыть чат'),()=>{
+      if(task&&brief.openTaskChat){dialog.close();brief.openTaskChat(task,c);}
+      else brief.conversation(c,()=>inspect(r));
+    },'btn')));
     const input=el('textarea',{class:'field',rows:2,maxlength:4000,placeholder:'Комментарий к исследованию…','aria-label':'Комментарий к исследованию'});
     const choices=el('div',{class:'team-suggestions'});
     const send=button('Ответить и продолжить',async()=>{

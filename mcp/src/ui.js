@@ -64,12 +64,8 @@
   const documents = node('section','');
   documents.id = 'task-documents'; documents.className = 'section';
   documents.hidden = true;
-  documents.innerHTML = '<h3>Договоры и документы <span class="count" id="task-documents-count"></span></h3><p id="task-documents-note"></p><ul id="task-documents-list" class="document-list"></ul><button class="btn" id="task-documents-all">Все документы</button><form id="task-document-upload" method="post" action="/contracts/upload" data-doc-upload><label>Тип документа<select class="field" name="kind"></select></label><label>Файл до 1 ГиБ<input type="file" name="file" required></label><button class="btn primary" type="submit">Прикрепить документ</button><p data-upload-status role="status"></p></form>';
+  documents.innerHTML = '<h3>Договоры и документы <span class="count" id="task-documents-count"></span></h3><p id="task-documents-note"></p><ul id="task-documents-list" class="document-list"></ul><div class="entity-line"><button class="btn" id="task-document-add">Добавить документ</button><button class="ghost" id="task-documents-all" hidden>Все документы</button></div>';
   byId('p-comments').closest('.section').before(documents);
-  const documentForm = byId('task-document-upload');
-  const documentFile = documentForm.elements.namedItem('file');
-  documentFile.parentElement.append(filePicker(documentFile));
-  for (const [value,label] of Object.entries(globalThis.ZakazDocuments.kinds)) documentForm.elements.namedItem('kind').add(new Option(label,value));
   const dialog = node('dialog','');
   dialog.id = 'purchase-dialog';
   dialog.className = 'dialog-window';
@@ -89,34 +85,37 @@
   const link=byId('edit-purchase');
   const panel=byId('panel');
   let documentRequest = 0;
+  let documentTarget=null;
   const catalog=installCatalog({call,dialog,body,open,msg,updateLink,filePicker,boardFields});
-  globalThis.ZakazDocuments.bind(documentForm, async () => {await updateLink();await catalog.list();});
+  globalThis.ZakazDocuments.bindDrop(panel,
+    event=>documentTarget&&documentTarget.task===state.task&&panel.classList.contains('shown')&&
+      !dialog.open&&!event.target.closest('.composer,.task-chat-composer'),
+    file=>catalog.addDocument(documentTarget,file),()=>toast('Перетащите один файл за раз.'));
   async function updateLink(){
     const request = ++documentRequest;
     const id=state.task;
+    if(documentTarget?.task!==id)documentTarget=null;
     link.hidden=true;
     documents.hidden = true;
     if(!id)return;
     const context=await call('task_context',{task:id});
     if (id !== state.task || request !== documentRequest) return;
     const {card}=context;
+    documentTarget=card?{...card,task:id}:null;
     panel.classList.toggle('purchase-task',Boolean(card));
     if(card){
       link.onclick=()=>catalog.edit({...card,task:id});
       link.hidden=false;
-      const key = String(card.id);
-      if (documentForm.dataset.card !== key) {
-        documentFile.value = '';
-        documentForm.querySelector('[data-upload-status]').textContent = '';
-      }
-      documentForm.dataset.card = key;
-      documentForm.dataset.purchase = card.id;
       documents.hidden = false;
       const items = context.documents || [];
+      const all=byId('task-documents-all');
+      all.hidden=context.documents_next_offset==null;
       globalThis.ZakazDocuments.renderList(byId('task-documents-list'),items);
       byId('task-documents-count').textContent = items.length ? `(${items.length}${context.documents_next_offset == null ? '' : '+'})` : '';
-      byId('task-documents-note').textContent = items.length ? '' : 'Пока нет документов. Здесь можно сохранить договор, приложения, акты и счета.';
-      byId('task-documents-all').onclick=()=>catalog.files({...card,task:id});
+      byId('task-documents-note').textContent = items.length ? '' : 'Документов пока нет.';
+      const target=documentTarget;
+      all.onclick=()=>catalog.files(target);
+      byId('task-document-add').onclick=()=>catalog.addDocument(target);
     }
   }
   new MutationObserver(()=>updateLink().catch(e=>toast(e.message))).observe(byId('p-key'),{childList:true,subtree:true});

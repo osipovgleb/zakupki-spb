@@ -17,7 +17,14 @@
 #purchase-dialog .agent-pane .entity-actions {margin:14px 0 0}
 .agent-pair,.model-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
 .model-grid {grid-template-columns:1.35fr 1fr 1fr}
-.model-grid label,.model-grid select {min-width:0}
+.model-grid label,.model-grid .model-choice {min-width:0}
+.model-choice{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left}
+.model-choice-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-choice::after{content:"";flex:none;width:6px;height:6px;margin:-3px 2px 0 0;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(45deg)}
+.model-choice[aria-expanded="true"]{background:var(--active)}
+.model-choice-menu{min-width:0;overflow:auto;overscroll-behavior:contain}
+.model-choice-menu .value{padding-left:0;white-space:nowrap}
+.model-choice-menu button:disabled{background:none}
 #purchase-dialog .agent-pane .model-footer,.agent-pane .delegation {display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 #purchase-dialog .agent-pane .model-footer {justify-content:flex-end;margin:6px 0}
 #purchase-dialog .agent-pane .model-footer p:not(:empty) {margin:0 auto 0 0}
@@ -32,6 +39,19 @@
 .plan-row small {display:block;color:var(--muted);margin:5px 0;font-size:13px}
 .plan-row p {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .chat-line a {color:var(--link);text-decoration:underline}
+.task-agent-chat{flex:none;display:flex;flex-direction:column;max-height:58%;min-height:0;overflow:auto;
+  border-top:1px solid var(--border);padding:10px max(20px,calc(50% - 430px)) 16px}
+.task-agent-chat[hidden],
+#panel:has(.task-agent-chat:not([hidden])) :is(#p-comment-form,#research-comment-hint,#invoke-agent,.drawer-modal-link),
+#panel:has(.task-agent-chat:not([hidden])) [data-prop=comments]:has(#p-comments:empty){display:none}
+.task-agent-chat>div{display:flex;flex-direction:column;min-height:0}
+.task-agent-chat .agent-reply{flex:0 1 auto;min-height:0;max-height:min(32vh,320px);margin:4px 0}
+.task-agent-chat [role=status]{font-size:13px;color:var(--muted);margin:8px 0}
+.task-agent-chat [role=status]:empty{display:none}
+.task-agent-chat .chat-error{color:var(--danger)}
+.task-chat-composer{flex:none;display:grid;gap:8px}
+.task-chat-composer textarea{width:100%;resize:vertical}
+.task-chat-composer .entity-actions{margin:0;justify-content:flex-end}
 @media(max-width:610px){
   .agent-pair,.model-grid{grid-template-columns:1fr}
   #purchase-dialog .agent-pane .model-footer {flex-wrap:wrap}

@@ -142,7 +142,11 @@ body:has(main.show-research) #nav a.active:not(:hover){background:transparent}
 .card .research-phase{border:0;padding-block:3px;white-space:nowrap}
 :[data-stage=bid] .phase-dot,[data-stage=submitted] .phase-dot,[data-stage=executing] .phase-dot{border-color:var(--link)}
 [data-stage=won] .phase-dot,[data-stage=completed] .phase-dot{border-color:#15956a}
-.card .research-phase:is(:hover,:focus-visible){background:var(--active)}
+#panel .research-drawer-details[hidden]{display:none}
+.research-drawer-details>summary{cursor:pointer;font-size:13px;color:var(--muted)}
+.research-drawer-details>summary:is(:focus-visible,:hover){color:var(--text)}
+.research-drawer-details .radar-detail{margin-top:12px}
+.research-drawer-details :is(h4,p){margin:8px 0;overflow-wrap:anywhere}
 .card .urgent{color:var(--waits)}
 @media(min-width:701px){
  .rail #nav > .boards-heading{justify-content:center;padding-inline:0}
