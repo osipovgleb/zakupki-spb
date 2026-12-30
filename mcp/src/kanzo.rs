@@ -37,6 +37,8 @@ impl Gateway {
                     response(self.client.get(format!("{KANZO}/api/tasks/{id}"))).await?;
                 let ctx = self.post(STORE, "task_context", json!({"task":id})).await?;
                 detail["card"] = ctx["card"].clone();
+                detail["documents"] = ctx["documents"].clone();
+                detail["documents_next_offset"] = ctx["documents_next_offset"].clone();
                 Ok(detail)
             }
             "kanzo_update" => {

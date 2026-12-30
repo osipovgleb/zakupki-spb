@@ -1,4 +1,5 @@
 //! The store process is the only owner of the data volume.
+mod documents;
 mod sqlite;
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -20,6 +21,7 @@ enum Fault {
     Input(String),
     Conflict,
     Missing,
+    MissingDocument,
 }
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -29,6 +31,7 @@ impl std::fmt::Display for Fault {
                 "Версия изменилась. Прочитайте актуальные данные и согласуйте изменения.",
             ),
             Self::Missing => f.write_str("Профиль или карточка не найдены"),
+            Self::MissingDocument => f.write_str("Документ не найден у этой закупки"),
         }
     }
 }
@@ -64,6 +67,9 @@ trait Repository: Send {
     fn board(&self, b: Board) -> Result<Value>;
     fn card_history(&self, k: CardKey) -> Result<Value>;
     fn save_card(&mut self, c: Card) -> Result<Value>;
+    fn documents(&self, q: Documents) -> Result<Value>;
+    fn save_document(&mut self, meta: DocumentUpload, content: Vec<u8>) -> Result<Value>;
+    fn document(&self, key: CardKey, document: i64) -> Result<(String, Vec<u8>)>;
 }
 
 fn valid_key(s: &str) -> bool {
@@ -224,6 +230,14 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
             repo.history(h)
         }
         "board" => repo.board(decode!(Board)),
+        "documents" => {
+            let q = decode!(Documents);
+            ensure!(
+                q.id.as_deref().is_none_or(valid_key),
+                bad("Неверный идентификатор закупки")
+            );
+            repo.documents(q)
+        }
         "card_history" => repo.card_history(decode!(CardKey)),
         "card_save" => {
             let c = decode!(Card);
@@ -264,7 +278,7 @@ async fn request(
         Ok(Err(e)) if e.is::<Fault>() => {
             let code = match e.downcast_ref::<Fault>() {
                 Some(Fault::Conflict) => StatusCode::CONFLICT,
-                Some(Fault::Missing) => StatusCode::NOT_FOUND,
+                Some(Fault::Missing | Fault::MissingDocument) => StatusCode::NOT_FOUND,
                 _ => StatusCode::BAD_REQUEST,
             };
             (code, Json(json!({"error":e.to_string()})))
@@ -293,6 +307,7 @@ async fn main() -> Result<()> {
     )?)));
     let app = Router::new()
         .route("/v1/{op}", post(request))
+        .merge(documents::router())
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
         .with_state(db);
     let app = runtime::internal(app)?.route("/health", get(|| async { "ok" }));

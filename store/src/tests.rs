@@ -173,3 +173,202 @@ fn migration_preserves_first_version() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+fn document_meta(profile: &str, id: &str, filename: &str) -> DocumentUpload {
+    DocumentUpload {
+        profile: profile.into(),
+        id: id.into(),
+        filename: filename.into(),
+        kind: DocumentKind::Contract,
+    }
+}
+
+#[test]
+fn documents_belong_to_purchase_and_survive_card_and_task_changes() {
+    let mut db = db();
+    let mut current = handle(&mut db, "card_save", card()).unwrap();
+    let mut other = card();
+    other["profile"] = json!("other");
+    handle(&mut db, "card_save", other).unwrap();
+    let bytes = b"%PDF-1.7\ncontract\0bytes".to_vec();
+    let saved = documents::save(
+        &mut db,
+        document_meta("office", "123", "Договор.pdf"),
+        bytes.clone(),
+    )
+    .unwrap();
+    let id = saved["document"].as_i64().unwrap();
+    assert_eq!(
+        db.document(
+            CardKey {
+                profile: "office".into(),
+                id: "123".into()
+            },
+            id
+        )
+        .unwrap(),
+        ("Договор.pdf".into(), bytes.clone())
+    );
+    assert!(
+        db.document(
+            CardKey {
+                profile: "other".into(),
+                id: "123".into()
+            },
+            id
+        )
+        .is_err()
+    );
+    assert!(
+        db.document(
+            CardKey {
+                profile: "office".into(),
+                id: "456".into()
+            },
+            id
+        )
+        .is_err()
+    );
+    let page = handle(&mut db, "documents", json!({"profile":"office"})).unwrap();
+    assert_eq!(page["items"][0]["size_bytes"], bytes.len());
+    assert!(page["items"][0].get("content").is_none());
+    assert_eq!(
+        handle(&mut db, "documents", json!({"profile":"other"})).unwrap()["items"],
+        json!([])
+    );
+    current["title"] = json!("Новое название");
+    current["stage"] = json!("completed");
+    current["result"] = json!({"summary":"Поставка принята"});
+    handle(&mut db, "card_save", current).unwrap();
+    handle(
+        &mut db,
+        "link",
+        json!({"profile":"office","id":"123","task":8}),
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&mut db, "task_context", json!({"task":8})).unwrap()["documents"][0]["document"],
+        id
+    );
+    handle(
+        &mut db,
+        "link",
+        json!({"profile":"office","id":"123","task":9,"replaces":8}),
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&mut db, "task_context", json!({"task":9})).unwrap()["documents"][0]["title"],
+        "Новое название"
+    );
+    assert_eq!(
+        db.document(
+            CardKey {
+                profile: "office".into(),
+                id: "123".into()
+            },
+            id
+        )
+        .unwrap()
+        .1,
+        bytes
+    );
+    let duplicate = documents::save(
+        &mut db,
+        document_meta("office", "123", "Договор.pdf"),
+        b"second version".to_vec(),
+    )
+    .unwrap();
+    assert_ne!(duplicate["document"], id);
+    assert_eq!(
+        handle(&mut db, "documents", json!({"profile":"office","id":"123"})).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn invalid_uploads_cannot_create_orphan_documents() {
+    let mut db = db();
+    handle(&mut db, "card_save", card()).unwrap();
+    for name in ["", "../secret", "folder\\file", "file\n.pdf", "file\0.pdf"] {
+        assert!(
+            documents::save(
+                &mut db,
+                document_meta("office", "123", name),
+                b"content".to_vec()
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        documents::save(
+            &mut db,
+            document_meta("office", "missing", "file.pdf"),
+            b"content".to_vec()
+        )
+        .is_err()
+    );
+    assert!(
+        documents::save(
+            &mut db,
+            document_meta("office", "123", "file.pdf"),
+            Vec::new()
+        )
+        .is_err()
+    );
+    assert!(
+        documents::save(
+            &mut db,
+            document_meta("office", "123", "file.pdf"),
+            vec![0; DOCUMENT_MAX_BYTES + 1]
+        )
+        .is_err()
+    );
+    assert_eq!(
+        handle(&mut db, "documents", json!({"profile":"office"})).unwrap()["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn document_migration_and_bytes_survive_reopening() {
+    let path = std::env::temp_dir().join(format!("zakaz-documents-{}.sqlite", std::process::id()));
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    old.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    old.execute("INSERT INTO profiles VALUES('office',1,'{}')", [])
+        .unwrap();
+    old.execute("INSERT INTO cards(profile,purchase,revision,stage,body) VALUES('office','123',1,'review',?1)",[card().to_string()]).unwrap();
+    drop(old);
+    let saved = {
+        let mut db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
+        documents::save(
+            &mut db,
+            document_meta("office", "123", "contract.pdf"),
+            b"persistent bytes".to_vec(),
+        )
+        .unwrap()["document"]
+            .as_i64()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            db.document(
+                CardKey {
+                    profile: "office".into(),
+                    id: "123".into()
+                },
+                saved
+            )
+            .unwrap()
+            .1,
+            b"persistent bytes"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}

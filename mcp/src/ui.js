@@ -11,14 +11,18 @@
   };
   let prefs = {roles: [], views: []};
   const call = async (op, data={}) => {
-    const r = await fetch('/workspace/' + op, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-    const v = await r.json();
-    if (!r.ok) throw new Error(v.error || 'Запрос не выполнен');
+    let r;
+    try { r = await fetch('/workspace/' + op, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}); }
+    catch { throw new Error('Не удалось связаться с сервером. Проверьте подключение и повторите попытку.'); }
+    let v;
+    try { v = await r.json(); }
+    catch { throw new Error('Не удалось прочитать ответ сервера. Обновите страницу и повторите попытку.'); }
+    if (!r.ok) throw new Error(globalThis.ZakazLocale?.error(v.error || '') || 'Запрос не выполнен');
     return v;
   };
   const bar = node('section','');
   bar.id = 'purchase-bar';
-  bar.innerHTML = '<a href="/purchases">Закупки и договоры ↗</a><button id="agent-pref">Роли</button><button id="codex-help">Codex</button><span></span><button id="all-purchases">Все</button><div id="purchase-views"></div><button id="add-view">+ Вид</button>';
+  bar.innerHTML = '<a href="/purchases">Закупки</a><a href="/contracts">Договоры</a><button id="agent-pref">Роли</button><button id="codex-help">Codex</button><span></span><button id="all-purchases">Все</button><div id="purchase-views"></div><button id="add-view">+ Вид</button>';
   document.querySelector('main header').after(bar);
   function welcome() {
     const empty = byId('columns').querySelector(':scope > .empty');
@@ -31,14 +35,20 @@
     logo.alt = '';
     logo.width = 48;
     empty.replaceChildren(logo, node('h1','Закупки Петербурга'),
-      node('p','Создайте профиль поставщика и добавьте закупку по ссылке. Её карточка появится здесь, и вы сможете поручить агенту проверить цены и условия.'), start);
+      node('p','Добавьте закупку по ссылке или попросите Codex найти подходящие. В карточке можно хранить договоры и другие документы.'), start);
   }
   new MutationObserver(welcome).observe(byId('columns'),{childList:true});
   welcome();
   const actions = node('div','');
   actions.id = 'task-tools';
-  actions.innerHTML = '<button id="invoke-agent">Поручить Codex</button><a id="edit-purchase" hidden>Решение и договор ↗</a>';
+  actions.innerHTML = '<button id="invoke-agent">Поручить Codex</button><a id="edit-purchase" hidden>Решение и результат</a>';
   byId('p-title').after(actions);
+  const documents = node('section','');
+  documents.id = 'task-documents'; documents.className = 'section';
+  documents.innerHTML = '<h3>Договоры и документы <span id="task-documents-count"></span></h3><p id="task-documents-note"></p><ul id="task-documents-list" class="document-list"></ul><a id="task-documents-all" hidden>Открыть в хранилище →</a><form id="task-document-upload" method="post" action="/contracts/upload" data-doc-upload hidden><label>Тип документа<select name="kind"></select></label><label>Файл<input type="file" name="file" required></label><p>До 20 МБ. Документ будет прикреплён к этой закупке.</p><button type="submit">Прикрепить документ</button><p data-upload-status role="status"></p></form>';
+  byId('p-comments').closest('.section').before(documents);
+  const documentForm = byId('task-document-upload');
+  for (const [value,label] of Object.entries(globalThis.ZakazDocuments.kinds)) documentForm.elements.namedItem('kind').add(new Option(label,value));
   const dialog = node('dialog','');
   dialog.id = 'purchase-dialog';
   dialog.innerHTML = '<div class="p-head"><strong></strong><button aria-label="Закрыть">×</button></div><div id="purchase-body"></div><div id="purchase-message" role="status"></div>';
@@ -113,14 +123,41 @@
   byId('add-view').onclick=()=>configure(false);
   const link=byId('edit-purchase');
   const panel=byId('panel');
+  let documentRequest = 0;
+  globalThis.ZakazDocuments.bind(documentForm, () => updateLink());
   async function updateLink(){
+    const request = ++documentRequest;
     const id=state.task;
     link.hidden=true;
+    documentForm.hidden = true;
+    byId('task-documents-all').hidden = true;
+    byId('task-documents-count').textContent = '';
+    byId('task-documents-list').replaceChildren();
+    byId('task-documents-note').textContent = id ? 'Загружаем документы…' : '';
     if(!id)return;
-    const {card}=await call('task_context',{task:id});
-    if(card && id===state.task){
+    const context=await call('task_context',{task:id});
+    if (id !== state.task || request !== documentRequest) return;
+    const {card}=context;
+    if(card){
       link.href='/edit?'+new URLSearchParams({profile:card.profile,id:card.id});
       link.hidden=false;
+      const key = String(card.profile)+'/'+String(card.id);
+      if (documentForm.dataset.card !== key) {
+        documentForm.elements.namedItem('file').value = '';
+        documentForm.querySelector('[data-upload-status]').textContent = '';
+      }
+      documentForm.dataset.card = key;
+      documentForm.dataset.profile = card.profile;
+      documentForm.dataset.purchase = card.id;
+      documentForm.hidden = false;
+      const items = context.documents || [];
+      globalThis.ZakazDocuments.renderList(byId('task-documents-list'),items);
+      byId('task-documents-count').textContent = items.length ? `(${items.length}${context.documents_next_offset == null ? '' : '+'})` : '';
+      byId('task-documents-note').textContent = items.length ? '' : 'Пока нет документов. Здесь можно сохранить договор, приложения, акты и счета.';
+      const all = byId('task-documents-all');
+      all.href = '/contracts?' + new URLSearchParams({profile:card.profile,id:card.id}); all.hidden = false;
+    } else {
+      byId('task-documents-note').textContent = 'Добавьте закупку в разделе «Закупки», чтобы хранить её договоры и другие документы в карточке.';
     }
   }
   new MutationObserver(()=>updateLink().catch(e=>toast(e.message))).observe(byId('p-key'),{childList:true,subtree:true});

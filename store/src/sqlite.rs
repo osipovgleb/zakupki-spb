@@ -35,7 +35,7 @@ impl Sqlite {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=2).contains(&version),
+            (0..=3).contains(&version),
             "Unsupported database version {version}"
         );
         if version == 0 {
@@ -46,6 +46,11 @@ impl Sqlite {
         if version < 2 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("../migrations/002.sql"))?;
+            tx.commit()?;
+        }
+        if version < 3 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/003.sql"))?;
             tx.commit()?;
         }
         Ok(Self(db))
@@ -109,7 +114,18 @@ impl Repository for Sqlite {
             "SELECT body, recorded_at FROM agent_runs WHERE task=?1 ORDER BY seq DESC LIMIT 20",
             [task],
         )?;
-        Ok(json!({"card":card,"runs":runs}))
+        let documents = if let Some(card) = &card {
+            self.documents(Documents {
+                profile: card["profile"].as_str().unwrap_or_default().into(),
+                id: card["id"].as_str().map(str::to_owned),
+                offset: 0,
+            })?
+        } else {
+            json!({"items":[],"next_offset":null})
+        };
+        Ok(
+            json!({"card":card,"runs":runs,"documents":documents["items"],"documents_next_offset":documents["next_offset"]}),
+        )
     }
     fn save_run(&mut self, task: i64, body: Value) -> Result<Value> {
         self.0.execute(
@@ -254,5 +270,53 @@ impl Repository for Sqlite {
         )?;
         tx.commit()?;
         Ok(json!(c))
+    }
+
+    fn documents(&self, q: Documents) -> Result<Value> {
+        self.exists(&q.profile)?;
+        if let Some(id) = &q.id {
+            self.card_history(CardKey {
+                profile: q.profile.clone(),
+                id: id.clone(),
+            })?;
+        }
+        let rows = read_many(&self.0,
+            "SELECT json_object('document',d.document,'profile',d.profile,'id',d.purchase,
+                'filename',d.filename,'kind',d.kind,'size_bytes',length(d.content),
+                'recorded_at',d.recorded_at,'task',l.task,
+                'title',(SELECT json_extract(c.body,'$.title') FROM cards c
+                    WHERE c.profile=d.profile AND c.purchase=d.purchase ORDER BY c.revision DESC LIMIT 1))
+             FROM contract_documents d
+             LEFT JOIN kanzo_links l ON l.profile=d.profile AND l.purchase=d.purchase
+             WHERE d.profile=?1 AND (?2 IS NULL OR d.purchase=?2)
+             ORDER BY d.document DESC LIMIT 101 OFFSET ?3",
+            params![q.profile, q.id, q.offset])?;
+        Ok(page(rows, q.offset))
+    }
+
+    fn save_document(&mut self, meta: DocumentUpload, content: Vec<u8>) -> Result<Value> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cards WHERE profile=?1 AND purchase=?2)",
+            params![meta.profile, meta.id],
+            |row| row.get(0),
+        )?;
+        ensure!(exists, Fault::Missing);
+        tx.execute("INSERT INTO contract_documents(profile,purchase,filename,kind,content) VALUES(?1,?2,?3,?4,?5)",
+            params![meta.profile, meta.id, meta.filename, json!(meta.kind).as_str(), content])?;
+        let document = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(
+            json!({"document":document,"profile":meta.profile,"id":meta.id,"filename":meta.filename,"kind":meta.kind}),
+        )
+    }
+
+    fn document(&self, key: CardKey, document: i64) -> Result<(String, Vec<u8>)> {
+        self.0.query_row(
+            "SELECT filename,content FROM contract_documents WHERE document=?1 AND profile=?2 AND purchase=?3",
+            params![document,key.profile,key.id], |row| Ok((row.get(0)?,row.get(1)?)))
+            .optional()?.ok_or_else(|| Fault::MissingDocument.into())
     }
 }

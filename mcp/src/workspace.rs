@@ -26,6 +26,15 @@ pub fn router(g: Gateway) -> Router {
             "/workspace/ui.css",
             get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("ui.css")) }),
         )
+        .route(
+            "/workspace/i18n/ru.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("i18n/ru.js"),
+                )
+            }),
+        )
         .route("/workspace/{op}", post(command))
         .route("/", get(proxy))
         .route("/api/{*path}", any(proxy))
@@ -123,6 +132,7 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
             .into_response();
     };
     let mut builder = Response::builder().status(res.status());
+    let success = res.status().is_success();
     for key in [
         "content-type",
         "content-security-policy",
@@ -141,13 +151,19 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
             String::from_utf8_lossy(&data)
                 .replace(
                     "</head>",
-                    r#"<link rel="stylesheet" href="/workspace/ui.css"></head>"#,
+                    r#"<link rel="stylesheet" href="/workspace/ui.css"><script src="/workspace/i18n/ru.js"></script></head>"#,
                 )
                 .replace(
                     "</body>",
-                    r#"<script src="/workspace/ui.js"></script></body>"#,
+                    r#"<script src="/workspace/documents.js"></script><script src="/workspace/ui.js"></script></body>"#,
                 ),
         )
+    } else if path == "/app.js" && success {
+        Body::from(format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&data),
+            include_str!("i18n/kanzo.js")
+        ))
     } else {
         Body::from(data)
     };

@@ -1,5 +1,6 @@
 //! Stateless MCP over Streamable HTTP. Only the registry knows the shopping site.
 mod board;
+mod documents;
 mod kanzo;
 mod workspace;
 use anyhow::{Result, bail, ensure};
@@ -388,6 +389,17 @@ impl Gateway {
         self.forward("board", p).await
     }
     #[tool(
+        description = "Документы договоров в профиле, с необязательным фильтром id закупки. Метаданные без содержимого файлов. Следуйте next_offset.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn documents(&self, Parameters(p): Parameters<Documents>) -> CallToolResult {
+        self.forward("documents", p).await
+    }
+    #[tool(
         description = "Последние 100 версий карточки. Первая — текущая, поле recorded_at только для чтения.",
         annotations(
             read_only_hint = true,
@@ -531,7 +543,9 @@ async fn main() -> Result<()> {
         client,
         via_mcp: false,
     };
-    let web = board::router(gateway.clone()).merge(workspace::router(gateway.clone()));
+    let web = board::router(gateway.clone())
+        .merge(documents::router(gateway.clone()))
+        .merge(workspace::router(gateway.clone()));
     let mcp = StreamableHttpService::new(
         move || Ok(gateway.clone()),
         NeverSessionManager::default().into(),

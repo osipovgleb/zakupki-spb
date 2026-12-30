@@ -47,7 +47,8 @@ fn launch() -> Result<()> {
                 .build()?;
             let window = SubmenuBuilder::new(app, "Окно")
                 .text("board", "Открыть Kanzo")
-                .text("contracts", "Закупки и договоры")
+                .text("purchases", "Закупки")
+                .text("contracts", "Договоры")
                 .text("refresh", "Обновить")
                 .separator()
                 .minimize_with_text("Свернуть")
@@ -64,8 +65,12 @@ fn launch() -> Result<()> {
             };
             let id = event.id().as_ref();
             match id {
-                "board" | "contracts" => {
-                    let page = if id == "board" { "" } else { "purchases" };
+                "board" | "purchases" | "contracts" => {
+                    let page = match id {
+                        "purchases" => "purchases",
+                        "contracts" => "contracts",
+                        _ => "",
+                    };
                     let _ = window.navigate(format!("{}{page}", services::URL).parse().unwrap());
                     let _ = window.show();
                     let _ = window.set_focus();

@@ -202,6 +202,48 @@ pub struct CardKey {
     /// Stable purchase identifier. Use the internal ID for estore purchases.
     pub id: String,
 }
+
+/// A document belongs to a purchase in one supplier profile, not to a Kanzo column.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentKind {
+    #[default]
+    Contract,
+    Annex,
+    Act,
+    Invoice,
+    Other,
+}
+impl DocumentKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Contract => "Договор",
+            Self::Annex => "Приложение или допсоглашение",
+            Self::Act => "Акт",
+            Self::Invoice => "Счёт",
+            Self::Other => "Другой документ",
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentUpload {
+    pub profile: String,
+    pub id: String,
+    pub filename: String,
+    #[serde(default)]
+    pub kind: DocumentKind,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Documents {
+    pub profile: String,
+    /// Omit to list documents for every purchase in this profile.
+    pub id: Option<String>,
+    #[serde(default)]
+    pub offset: u32,
+}
+pub const DOCUMENT_MAX_BYTES: usize = 20 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {

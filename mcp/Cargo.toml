@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 rmcp = { version = "=3.17.1", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
 schemars.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [features]
 desktop = ["common/desktop", "rmcp/transport-io"]
