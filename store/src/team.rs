@@ -2,7 +2,7 @@
 use super::{Fault, bad, required, valid_key};
 use anyhow::{Result, ensure};
 use chrono::NaiveDateTime;
-use common::CardKey;
+use common::{CardKey, KnowledgeEdit};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -229,16 +229,6 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
     Ok(json!({"items":items,"next_offset":next}))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KnowledgeEdit {
-    knowledge: Option<i64>,
-    revision: u32,
-    code: Option<String>,
-    title: String,
-    description: String,
-}
-
 const KNOWLEDGE_FIELDS: &str = "json_object('knowledge',knowledge,'revision',revision,'code',code,
     'title',title,'description',description)";
 
@@ -387,7 +377,33 @@ fn save_knowledge(db: &Connection, edit: KnowledgeEdit) -> Result<Value> {
     )
 }
 
+// The store mutex covers both this check and the write. A generic note edit must
+// never detach a blocking question, acknowledge it, or erase the owner's answer.
+fn check_note_access(db: &Connection, v: &Value) -> Result<()> {
+    let via_mcp: bool = db.query_row(
+        "SELECT coalesce(json_extract(actor,'$.kind') IN ('mcp','agent'),0) FROM request_author",
+        [], |r| r.get(0)
+    )?;
+    if via_mcp {
+        ensure!(v["state"] != "done", bad("Выполнение отмечает владелец"));
+        let mut check = db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM notes n LEFT JOIN personal_tasks p USING(note)
+             WHERE n.note=?1 AND (p.note IS NOT NULL OR n.state='done'))"
+        )?;
+        for item in std::iter::once(v).chain(v["items"].as_array().into_iter().flatten()) {
+            if let Some(note) = item["note"].as_i64() {
+                ensure!(!check.query_row([note], |r| r.get::<_, bool>(0))?,
+                    bad("Изменить личную задачу тендера или выполненную задачу может только владелец"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
+    if matches!(op, "note_save" | "note_move" | "note_delete" | "archive_note") {
+        check_note_access(db, &v)?;
+    }
     match op {
         "agents" => super::agents::list(db),
         "agent_main" => super::agents::select(db, v),

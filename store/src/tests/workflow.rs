@@ -24,6 +24,24 @@ fn decide(db: &mut sqlite::Sqlite, action: &str) -> anyhow::Result<Value> {
 }
 
 #[test]
+fn declining_a_tender_attributes_the_card_and_decision_to_the_same_writer() {
+    let mut db = db();
+    let r = study(&mut db, "123");
+    let rejected = handle_from(
+        &mut db, "tender_decide",
+        json!({"profile":"office","id":"123","revision":r["revision"],"action":"unviable","reason":"Превышен бюджет"}),
+        "mcp",
+    ).unwrap();
+    assert_eq!(rejected["stage_change"]["stage"], "skipped");
+    assert_eq!(rejected["stage_change"]["actor"]["kind"], "mcp");
+    assert_eq!(
+        rejected["history"][0]["actor"],
+        rejected["stage_change"]["actor"]
+    );
+    assert_eq!(rejected["history"][0]["reason"], "Превышен бюджет");
+}
+
+#[test]
 fn workflow_owner_approval_cost_changes_and_order_gate() {
     let mut db = db();
     study(&mut db, "123");

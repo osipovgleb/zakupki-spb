@@ -9,7 +9,7 @@ for(const file of ['work.js','agents/assignment.js']){
 }
 test('agent assignment uses the agent goal and shared knowledge',()=>{
   const agent={name:'Логист',prompt:'Сверь даты'};
-  const args={agent,task:3,request:'Посчитай',server:'zakaz-spb'};
+  const args={agent,task:3,request:'Посчитай'};
   const auto=ctx.assignment(args);
   assert.match(auto,/kanzo_boards.*excluded.*project_link.*kanzo_boards/);
   for(const part of ['Сверь даты','Сам решай','№3','доступен терминал','веб-поиск','knowledge_get','board_field_values'])assert.ok(auto.includes(part));
@@ -17,7 +17,7 @@ test('agent assignment uses the agent goal and shared knowledge',()=>{
 });
 test('agents can discover and read public and local documents without a file selection',()=>{
   const agent={name:'Проверка',prompt:'Проверь условия'};
-  const prompt=ctx.assignment({agent,task:4,plan:'Продолжай исследование',request:'Проверь сроки',server:'zakaz-spb'});
+  const prompt=ctx.assignment({agent,task:4,plan:'Продолжай исследование',request:'Проверь сроки'});
   assert.match(prompt,/detail_cached.*detail\.files/);
   assert.match(prompt,/проект договора.*приложения.*без выбора/i);
   assert.match(prompt,/local_url.*url.*estore\.gz-spb\.ru/);

@@ -2,31 +2,31 @@
 mod board;
 mod client;
 mod documents;
+mod feed;
+mod kanban;
 mod kanzo;
-mod radar;
 mod registry;
+mod research;
 mod tools;
 mod workspace;
 use anyhow::{Result, bail};
 use axum::routing::get;
-use common::*;
+use common::runtime;
 use reqwest::Client;
-use rmcp::{
-    model::CallToolResult,
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
-    },
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{env, time::Duration};
+use tools::{Part, Server};
 
 use common::runtime::{LOCAL, REGISTRY, STORE};
 
 #[derive(Clone)]
 struct Gateway {
     client: Client,
-    via_mcp: bool,
+    source: String,
 }
 
 fn authenticated(request: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
@@ -40,11 +40,32 @@ fn authenticated(request: reqwest::RequestBuilder) -> Result<reqwest::RequestBui
 }
 
 impl Gateway {
+    fn with_source(&self, source: &str) -> Self {
+        Self {
+            source: source.into(),
+            ..self.clone()
+        }
+    }
+
+    fn writer(&self, meta: &rmcp::model::RequestMetaObject) -> Self {
+        match meta.get("ru.zakaz-spb/writer").and_then(Value::as_str) {
+            Some(id)
+                if runtime::DESKTOP
+                    && id.len() == 32
+                    && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                self.with_source(&format!("mcp/{id}"))
+            }
+            _ => self.with_source("mcp"),
+        }
+    }
+
     async fn post(&self, base: &str, op: &str, args: impl Serialize) -> Result<Value> {
-        let res = authenticated(self.client.post(format!("{base}/v1/{op}")))?
-            .json(&args)
-            .send()
-            .await?;
+        let mut req = authenticated(self.client.post(format!("{base}/v1/{op}")))?;
+        if base == STORE {
+            req = req.header("x-zakaz-source", &self.source);
+        }
+        let res = req.json(&args).send().await?;
         let code = res.status();
         let body = res.bytes().await?;
         if !code.is_success() {
@@ -56,77 +77,6 @@ impl Gateway {
         }
         Ok(serde_json::from_slice(&body)?)
     }
-
-    async fn dispatch(&self, op: &str, args: Value) -> Result<Value> {
-        let (operation, params) = match op {
-            "research_decline" => {
-                let decline: workflow::Decline = serde_json::from_value(args)?;
-                return self.post(STORE,"tender_decide",json!({"id":decline.id,"revision":decline.revision,"action":"unviable","reason":decline.reason})).await;
-            }
-            "tender_item" => {
-                let mut item = self.post(STORE, op, args).await?;
-                match self.publish(json!({"id":item["id"]})).await {
-                    Ok(link) => item["task"] = link["task"].clone(),
-                    Err(e) => item["kanzo_warning"] = json!(e.to_string()),
-                }
-                return Ok(item);
-            }
-            "research_enqueue" => return Box::pin(radar::command(self, op, args)).await,
-            "detail_cached" => return registry::cached(self, args).await,
-            "research_get" | "research_update" | "project_link" => {
-                return radar::research_command(self, op, args).await;
-            }
-            "kanzo_boards" | "kanzo_board" | "kanzo_task" | "kanzo_update" | "kanzo_publish" => {
-                return self.kanzo(op, args).await;
-            }
-            "card_save" => {
-                let mut card = self.post(STORE, op, args).await?;
-                if card["revision"] == 1 {
-                    let key = json!({"id":card["id"]});
-                    if let Err(error) = self.publish(key).await {
-                        card["kanzo_warning"] = json!(format!(
-                            "Данные сохранены. Повторите kanzo_publish: {error}"
-                        ));
-                    }
-                }
-                return Ok(card);
-            }
-            "search" | "pick" | "offers" | "detail" | "categories" => (op, args),
-            _ => return self.post(STORE, op, args).await,
-        };
-        let mut answer = self.post(REGISTRY, operation, params).await?;
-        let (kind, rows) = match operation {
-            "search" | "pick" => ("summary", answer["rows"].clone()),
-            "offers" | "detail" => (operation, json!([&answer])),
-            _ => return Ok(answer),
-        };
-        let data = json!({"kind":kind,"observed_at":answer["fetched_utc"],"rows":rows});
-        if let Err(e) = self.post(STORE, "observe", data).await {
-            answer["history_warning"] = json!(format!("Снимок не сохранён: {e}"));
-        }
-        Ok(answer)
-    }
-    async fn forward(&self, operation: &str, args: impl Serialize) -> CallToolResult {
-        if self.via_mcp {
-            let reply = client::rpc(
-                &self.client,
-                "tools/call",
-                json!({"name":operation,"arguments":args}),
-            )
-            .await;
-            return match reply.and_then(|result| Ok(serde_json::from_value(result)?)) {
-                Ok(result) => result,
-                Err(error) => CallToolResult::structured_error(json!({"error":error.to_string()})),
-            };
-        }
-        match self.dispatch(operation, json!(args)).await {
-            Ok(mut v) => {
-                workspace::public_result(operation, &mut v);
-                CallToolResult::structured(v)
-            }
-            Err(e) => CallToolResult::structured_error(json!({"error":e.to_string()})),
-        }
-    }
 }
 
 #[tokio::main(worker_threads = 2)]
@@ -137,12 +87,25 @@ async fn main() -> Result<()> {
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(100))
         .build()?;
-    if let Some(cmd) = env::args().nth(1) {
+    let gateway = Gateway {
+        client,
+        source: "mcp".into(),
+    };
+    let mut args = env::args().skip(1);
+    if let Some(arg) = args.next() {
+        if arg == "health" {
+            return client::health(&gateway.client).await;
+        }
+        let part = Part::parse(&arg)?;
+        let cmd = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("list | discover | call TOOL [JSON|-] | stdio"))?;
         #[cfg(feature = "desktop")]
         if cmd == "stdio" {
             use rmcp::ServiceExt;
-            Gateway {
-                client,
+            Server {
+                gateway,
+                part,
                 via_mcp: true,
             }
             .serve(rmcp::transport::stdio_pipes())
@@ -151,7 +114,7 @@ async fn main() -> Result<()> {
             .await?;
             return Ok(());
         }
-        return client::cli(client, &cmd).await;
+        return client::cli(&gateway.client, part, &cmd, args).await;
     }
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -159,24 +122,29 @@ async fn main() -> Result<()> {
         .with_max_request_body_bytes(65536)
         .with_allowed_hosts(["localhost", "127.0.0.1", "::1", "mcp"])
         .enforce_origin_validation();
-    let gateway = Gateway {
-        client,
-        via_mcp: false,
-    };
     let web = board::router()
-        .merge(documents::router(gateway.clone()))
-        .merge(workspace::router(gateway.clone()));
-    let worker = gateway.clone();
-    let mcp = StreamableHttpService::new(
-        move || Ok(gateway.clone()),
-        NeverSessionManager::default().into(),
-        config,
-    );
-    let api = runtime::internal(axum::Router::new().route_service("/mcp", mcp))?;
+        .merge(documents::router(gateway.with_source("ui")))
+        .merge(workspace::router(gateway.with_source("ui")));
+    let worker = gateway.with_source("system");
+    let mut api = axum::Router::new();
+    for part in Part::ALL {
+        let server = Server {
+            gateway: gateway.clone(),
+            part,
+            via_mcp: false,
+        };
+        let mcp = StreamableHttpService::new(
+            move || Ok(server.clone()),
+            NeverSessionManager::default().into(),
+            config.clone(),
+        );
+        api = api.route_service(part.path(), mcp);
+    }
+    let api = runtime::internal(api)?;
     let app = web.merge(api).route("/health", get(|| async { "ok" }));
     let listener = tokio::net::TcpListener::bind(runtime::WEB_BIND).await?;
     tokio::spawn(registry::watch(worker.clone()));
-    tokio::spawn(radar::watch(worker));
+    tokio::spawn(feed::watch(worker));
     axum::serve(listener, app).await?;
     Ok(())
 }

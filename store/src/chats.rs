@@ -21,6 +21,7 @@ pub enum Operation {
     },
     Start {
         thread: String,
+        writer: Option<String>,
         agent: String,
         revision: u32,
         task: Option<i64>,
@@ -31,6 +32,7 @@ pub enum Operation {
     },
     Append {
         thread: String,
+        writer: Option<String>,
         role: String,
         message: String,
     },
@@ -46,6 +48,7 @@ impl Operation {
             Self::Get { thread, before } => valid_key(thread) && before.is_none_or(|n| n > 0),
             Self::Start {
                 thread,
+                writer,
                 agent,
                 task,
                 model,
@@ -54,6 +57,7 @@ impl Operation {
                 ..
             } => {
                 valid_key(thread)
+                    && writer.as_deref().is_none_or(valid_key)
                     && required(agent, 80)
                     && task.is_none_or(|id| id > 0)
                     && options.valid()
@@ -62,10 +66,12 @@ impl Operation {
             }
             Self::Append {
                 thread,
+                writer,
                 role,
                 message,
             } => {
                 valid_key(thread)
+                    && writer.as_deref().is_none_or(|w| role == "user" && valid_key(w))
                     && matches!(role.as_str(), "user" | "assistant" | "event" | "error")
                     && required(message, 2_000_000)
             }

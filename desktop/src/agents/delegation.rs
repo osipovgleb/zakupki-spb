@@ -183,7 +183,7 @@ fn consult(owner: &str, agent: &Value, row: &Value) -> Result<String> {
     let options = json!({"effort":preset["options"]["effort"],"speed":account::speed_id(preset["options"]["speed"].as_str().unwrap_or_default()),"subagents":false});
     check_selection(selected, &options)?;
     ensure!(!stopped(owner), "Работа остановлена.");
-    let child = open_thread(&mut server, None, model, false, &options)?;
+    let child = open_thread(&mut server, None, model, false, &options, None)?;
     let input = json!({"id":row["id"],"registry_id":registry_id(row),"task":row["next_action"]});
     let prompt = format!(
         "Ты агент «{}». {}\nПоручение по тендеру {input}. Прочитай research_get, knowledge_get, notes_search и detail_cached. Проверь источники по заданию. Для цен укажи соответствие требованиям, количество, единицы, дату, поставщика, цену и ссылку. Верни результат главному агенту. Работай только на чтение. Не меняй данные, не отправляй сообщения, заявки или оферты.",

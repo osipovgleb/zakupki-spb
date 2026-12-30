@@ -7,7 +7,7 @@ use std::collections::HashSet;
 // Report the tool outcome separately from the agent's prose. Do not log
 // raw tool arguments, prices, document contents or private error messages.
 fn tool_event(item: &Value) -> Option<String> {
-    if item["server"] != "zakaz-spb" {
+    if item["server"] != crate::codex::KANBAN {
         return None;
     }
     let (ok, failed) = match item["tool"].as_str()? {
@@ -89,7 +89,7 @@ impl Turn {
                         Some("kanzo_boards") => "Проверяю доски закупки…",
                         Some("project_link") => "Добавляю закупку на доску…",
                         Some("research_get" | "research_enqueue" | "research_update")
-                            if item["server"] == "zakaz-spb" =>
+                            if item["server"] == crate::codex::KANBAN =>
                         {
                             let args = &item["arguments"];
                             if let Some(id) = args["id"].as_str() {
@@ -193,7 +193,7 @@ mod tests {
     use super::*;
     #[test]
     fn writes_are_reported_from_results_without_private_arguments() {
-        let mut item = json!({"server":"zakaz-spb","tool":"price_upsert","status":"failed",
+        let mut item = json!({"server":crate::codex::KANBAN,"tool":"price_upsert","status":"failed",
             "arguments":{"items":[{"sku":"private"},{}]},"error":{"message":"user rejected MCP tool call"}});
         assert_eq!(
             tool_event(&item).unwrap(),

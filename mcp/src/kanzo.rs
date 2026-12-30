@@ -101,9 +101,132 @@ async fn response(request: RequestBuilder) -> Result<Value> {
     }
     Ok(body)
 }
+fn custom_project(value: &Value) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|s| {
+            (1..=80).contains(&s.len())
+                && !matches!(*s, "." | ".." | "zakupki" | "all")
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        })
+        .context("Укажите ключ тематической доски из kanzo_boards")
+}
+
+fn task_status(value: &str) -> Result<()> {
+    ensure!(
+        matches!(value, "todo" | "doing" | "review" | "done"),
+        "Некорректный статус"
+    );
+    Ok(())
+}
+
 impl Gateway {
+    async fn kanzo_project(&self, op: &str, a: &Value) -> Result<Value> {
+        let slug = custom_project(&a["project"])?;
+        let url = format!("{KANZO}/api/projects/{slug}");
+        match op {
+            "kanzo_project_create" => {
+                response(
+                    self.client
+                        .post(format!("{KANZO}/api/projects"))
+                        .json(&json!({"slug":slug,"name":a["name"]})),
+                )
+                .await
+            }
+            "kanzo_project_update" => {
+                let mut fields = json!({});
+                for key in ["name", "color"] {
+                    if a[key].is_string() {
+                        fields[key] = a[key].clone();
+                    }
+                }
+                ensure!(fields != json!({}), "Укажите имя или цвет");
+                response(self.client.patch(url).json(&fields)).await
+            }
+            "kanzo_project_move" => {
+                response(
+                    self.client
+                        .post(format!("{url}/move"))
+                        .json(&json!({"before":a["before"]})),
+                )
+                .await
+            }
+            "kanzo_project_delete" => {
+                let result = response(self.client.delete(url)).await?;
+                self.post(STORE, "purchase_board_clear", json!({"project":slug}))
+                    .await?;
+                Ok(result)
+            }
+            _ => bail!("Нет метода"),
+        }
+    }
+
+    async fn editable_task(&self, task: i64, independent: bool) -> Result<()> {
+        ensure!(task > 0, "Некорректная задача");
+        let groups = self
+            .post(STORE, "purchase_groups", json!({"task":task}))
+            .await?;
+        let items = groups["items"].as_array().context("Нет списка закупок")?;
+        ensure!(
+            !independent || items.is_empty(),
+            "Для закупки используйте project_link или purchase_board_remove"
+        );
+        ensure!(
+            items.iter().all(|g| g["archived"] != 1)
+                && !groups["archived_tasks"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == task)),
+            "Задача в архиве"
+        );
+        Ok(())
+    }
+
     pub async fn kanzo(&self, op: &str, a: Value) -> Result<Value> {
         match op {
+            "kanzo_project_create"
+            | "kanzo_project_update"
+            | "kanzo_project_move"
+            | "kanzo_project_delete" => self.kanzo_project(op, &a).await,
+            "kanzo_task_create" => {
+                let project = custom_project(&a["project"])?;
+                let projects = response(self.client.get(format!("{KANZO}/api/projects"))).await?;
+                ensure!(
+                    projects["projects"]
+                        .as_array()
+                        .is_some_and(|boards| boards.iter().any(|b| b["slug"] == project)),
+                    "Доска не найдена"
+                );
+                response(self.client.post(format!("{KANZO}/api/tasks")).json(&a)).await
+            }
+            "kanzo_task_move" | "kanzo_task_delete" | "kanzo_comment_delete" => {
+                let task = a["task"].as_i64().context("task")?;
+                self.editable_task(task, op == "kanzo_task_delete").await?;
+                let url = format!("{KANZO}/api/tasks/{task}");
+                if op == "kanzo_task_delete" {
+                    return response(self.client.delete(url)).await;
+                }
+                if op == "kanzo_comment_delete" {
+                    let comment = a["comment"].as_i64().context("comment")?;
+                    let detail = response(self.client.get(url)).await?;
+                    ensure!(
+                        detail["comments"]
+                            .as_array()
+                            .is_some_and(|comments| comments.iter().any(|c| c["id"] == comment)),
+                        "Комментарий задачи не найден"
+                    );
+                    return response(
+                        self.client
+                            .delete(format!("{KANZO}/api/comments/{comment}")),
+                    )
+                    .await;
+                }
+                task_status(a["status"].as_str().context("status")?)?;
+                response(self.client.post(format!("{url}/move")).json(&json!({
+                    "status":a["status"],"before":a["before"]
+                })))
+                .await
+            }
             "kanzo_boards" => {
                 let input: common::research::BoardList = serde_json::from_value(a)?;
                 let projects = response(self.client.get(format!("{KANZO}/api/projects"))).await?;
@@ -139,20 +262,41 @@ impl Gateway {
                 Ok(detail)
             }
             "kanzo_update" => {
-                let patch: TaskEdit = serde_json::from_value(a)?;
-                ensure!(patch.task > 0, "Некорректная задача");
-                let groups = self
-                    .post(STORE, "purchase_groups", json!({"task":patch.task}))
+                let patch: TaskEdit = serde_json::from_value(a.clone())?;
+                self.editable_task(patch.task, patch.project.is_some())
                     .await?;
-                ensure!(groups["items"][0]["archived"] != 1, "Тендер в архиве");
+                if patch.project.is_some() {
+                    custom_project(&a["project"])?;
+                }
+                if let Some(url) = patch.url.as_deref().filter(|s| !s.is_empty()) {
+                    ensure!(
+                        reqwest::Url::parse(url).is_ok_and(|v| matches!(
+                            v.scheme(),
+                            "http" | "https"
+                        ) && v.has_host()
+                            && v.username().is_empty()
+                            && v.password().is_none()),
+                        "Проверьте ссылку"
+                    );
+                }
+                if let Some(s) = &patch.status {
+                    task_status(s)?;
+                }
                 let url = format!("{KANZO}/api/tasks/{}", patch.task);
                 let mut fields = json!({});
-                if let Some(s) = patch.status {
-                    ensure!(
-                        matches!(s.as_str(), "todo" | "doing" | "review" | "done"),
-                        "Некорректный статус"
-                    );
-                    fields["status"] = json!(s);
+                for key in [
+                    "title",
+                    "description",
+                    "status",
+                    "project",
+                    "priority",
+                    "human",
+                    "waits_on",
+                    "url",
+                ] {
+                    if !a[key].is_null() {
+                        fields[key] = a[key].clone();
+                    }
                 }
                 if let Some(tags) = patch.tags {
                     ensure!(

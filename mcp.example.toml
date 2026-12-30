@@ -1,3 +1,7 @@
-[mcp_servers.zakupki_spb]
-url = "http://127.0.0.1:8787/mcp"
+[mcp_servers.zakaz-spb-kanban]
+url = "http://127.0.0.1:8787/mcp/kanban"
+tool_timeout_sec = 120
+
+[mcp_servers.zakaz-spb-registry]
+url = "http://127.0.0.1:8787/mcp/registry"
 tool_timeout_sec = 120

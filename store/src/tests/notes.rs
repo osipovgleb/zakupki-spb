@@ -175,3 +175,59 @@ fn notes_can_be_reordered_and_moved_together_without_overwriting_edits() {
     assert_eq!(all["items"][0]["state"], "inbox");
     assert!(all["items"][0]["reminder"].is_null());
 }
+
+#[test]
+fn mcp_cannot_complete_or_remove_owner_questions_through_generic_note_commands() {
+    let mut db = db();
+    handle(&mut db, "card_save", card()).unwrap();
+    let purchase = json!({"profile":"office", "id":"123"});
+    handle(&mut db, "research_enqueue", purchase.clone()).unwrap();
+    let question = handle_from(
+        &mut db,
+        "personal_task",
+        json!({
+            "profile":"office", "id":"123", "key":"qty", "text":"Количество?", "blocking":true
+        }),
+        "mcp",
+    )
+    .unwrap();
+    let key = json!({"note":question["note"],"revision":1});
+    let ordinary = handle_from(
+        &mut db,
+        "note_save",
+        json!({"state":"inbox","revision":0,"text":"Рабочая заметка"}),
+        "mcp",
+    )
+    .unwrap();
+    for (op, args) in [
+        (
+            "note_save",
+            json!({"note":key["note"],"state":"inbox","revision":1,"text":"Заменить"}),
+        ),
+        ("note_move", json!({"items":[ordinary,key],"state":"later"})),
+        ("note_move", json!({"items":[ordinary],"state":"done"})),
+        (
+            "archive_note",
+            json!({"note":key["note"],"revision":1,"archived":true}),
+        ),
+        ("note_delete", key.clone()),
+    ] {
+        assert!(handle_from(&mut db, op, args, "mcp").is_err(), "{op}");
+    }
+    assert_eq!(
+        handle(&mut db, "research_get", purchase.clone()).unwrap()["waiting"],
+        true
+    );
+    handle_from(
+        &mut db,
+        "note_move",
+        json!({"items":[key],"state":"done"}),
+        "ui",
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&mut db, "research_get", purchase).unwrap()["waiting"],
+        false
+    );
+    handle_from(&mut db, "note_delete", ordinary, "mcp").unwrap();
+}

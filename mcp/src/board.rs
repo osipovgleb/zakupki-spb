@@ -21,7 +21,7 @@ async fn reopen(uri: Uri) -> Redirect {
 pub async fn save(g: &Gateway, v: Value) -> Result<Value> {
     let form: Edit = serde_json::from_value(v)?;
     let card = build_card(&form)?;
-    let mut saved = g.dispatch("card_save", card).await?;
+    let mut saved = crate::kanban::save_card(g, card).await?;
     let key = json!({"id":saved["id"]});
     if let Ok(link) = g.post(STORE, "link", key).await {
         saved["task"] = link["task"].clone();
@@ -29,8 +29,8 @@ pub async fn save(g: &Gateway, v: Value) -> Result<Value> {
     Ok(saved)
 }
 
-#[derive(Deserialize)]
-struct Edit {
+#[derive(Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct Edit {
     revision: u32,
     id: String,
     title: String,

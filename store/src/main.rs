@@ -62,6 +62,7 @@ struct Snapshot {
 /// Implement this boundary with a different adapter for a server deployment.
 /// Mutations with a revision must check it atomically, including concurrent creates.
 trait Repository: Send {
+    fn set_author(&mut self, source: &str) -> Result<()>;
     fn registry(&self, op: &str, data: Value) -> Result<Value>;
     fn registry_file(&mut self, job: i64, bytes: Vec<u8>) -> Result<()>;
     fn read_registry_file(&self, job: i64) -> Result<(String, Vec<u8>)>;
@@ -157,7 +158,18 @@ fn snapshots(mut body: Value) -> Result<Vec<Snapshot>> {
         .collect()
 }
 
-fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value> {
+#[cfg(test)]
+fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
+    handle_from(repo, op, body, "")
+}
+
+fn handle_from(
+    repo: &mut dyn Repository,
+    op: &str,
+    mut body: Value,
+    source: &str,
+) -> Result<Value> {
+    repo.set_author(source)?;
     let scoped = matches!(
         op,
         "card_save"
@@ -185,7 +197,7 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
             | "purchase_board_add"
     ) || matches!(
         op,
-        "notes_search" | "documents" | "document_link" | "purchase_groups"
+        "notes_search" | "notes_board" | "documents" | "document_link" | "purchase_groups"
     ) && body["id"].is_string();
     if let Some(fields) = body.as_object_mut() {
         if !cfg!(test) {
@@ -414,11 +426,16 @@ type Db = Arc<Mutex<Box<dyn Repository>>>;
 async fn request(
     State(db): State<Db>,
     Path(op): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let task = tokio::task::spawn_blocking(move || {
         let mut locked = db.lock().map_err(|_| anyhow::anyhow!("storage lock"))?;
-        handle(locked.as_mut(), &op, body)
+        let source = headers
+            .get("x-zakaz-source")
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or("");
+        handle_from(locked.as_mut(), &op, body, source)
     })
     .await;
     match task {

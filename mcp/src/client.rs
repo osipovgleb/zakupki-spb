@@ -1,5 +1,5 @@
 //! Local MCP client shared by the CLI and the desktop stdio adapter.
-use crate::authenticated;
+use crate::{authenticated, tools::Part};
 use anyhow::{Result, bail, ensure};
 use common::runtime::LOCAL;
 use reqwest::Client;
@@ -10,14 +10,22 @@ const VERSION: &str = "2026-07-28";
 
 // Both CLI and Codex use the app's gateway. One process serializes Kanzo publication.
 // Read the new credential on each call so surviving Codex sessions can reconnect.
-pub(super) async fn rpc(client: &Client, method: &str, mut p: Value) -> Result<Value> {
+pub(super) async fn rpc(client: &Client, part: Part, method: &str, mut p: Value) -> Result<Value> {
     p["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion":VERSION,
         "io.modelcontextprotocol/clientCapabilities":{},
         "io.modelcontextprotocol/clientInfo":{"name":"zakupki-cli","version":env!("CARGO_PKG_VERSION")}
     });
+    // Set by the app for a single stdio turn. The model supplies no identity.
+    if part == Part::Kanban
+        && common::runtime::DESKTOP
+        && method == "tools/call"
+        && let Ok(writer) = env::var("ZAKAZ_SPB_WRITER")
+    {
+        p["_meta"]["ru.zakaz-spb/writer"] = json!(writer);
+    }
     let mut req = client
-        .post(format!("{LOCAL}/mcp"))
+        .post(format!("{LOCAL}{}", part.path()))
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", VERSION);
     if let Some(name) = p["name"].as_str() {
@@ -50,26 +58,31 @@ pub(super) async fn rpc(client: &Client, method: &str, mut p: Value) -> Result<V
     Ok(rpc["result"].clone())
 }
 
-// A tiny local client for agents without an MCP connector. It exercises the same HTTP endpoint.
-pub(super) async fn cli(client: Client, cmd: &str) -> Result<()> {
-    if cmd == "health" {
-        client
-            .get(format!("{LOCAL}/health"))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await?
-            .error_for_status()?;
-        return Ok(());
-    }
+pub(super) async fn health(client: &Client) -> Result<()> {
+    client
+        .get(format!("{LOCAL}/health"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+pub(super) async fn cli(
+    client: &Client,
+    part: Part,
+    cmd: &str,
+    mut args: impl Iterator<Item = String>,
+) -> Result<()> {
     let mut p = json!({});
     let method = match cmd {
         "discover" => "server/discover",
         "list" => "tools/list",
         "call" => {
-            let name = env::args()
-                .nth(2)
+            let name = args
+                .next()
                 .ok_or_else(|| anyhow::anyhow!("call TOOL [JSON|-]"))?;
-            let input = match env::args().nth(3).as_deref() {
+            let input = match args.next().as_deref() {
                 Some("-") => {
                     let mut s = String::new();
                     std::io::stdin().take(65537).read_to_string(&mut s)?;
@@ -83,9 +96,9 @@ pub(super) async fn cli(client: Client, cmd: &str) -> Result<()> {
             p["arguments"] = serde_json::from_str(input.trim_start_matches('\u{feff}'))?;
             "tools/call"
         }
-        _ => bail!("list | discover | call TOOL [JSON|-] | health"),
+        _ => bail!("list | discover | call TOOL [JSON|-]"),
     };
-    let result = rpc(&client, method, p).await?;
+    let result = rpc(client, part, method, p).await?;
     let value = result.get("structuredContent").unwrap_or(&result);
     if result["isError"] == true {
         bail!("{value}")

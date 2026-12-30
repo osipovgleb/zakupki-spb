@@ -93,40 +93,54 @@ async fn command(
     Json(v): Json<Value>,
 ) -> Response {
     let r = match op.as_str() {
-        "feed_read" | "feed_status" | "feed_refresh" | "feed_configure" | "feed_save"
-        | "feed_exclude" | "research_enqueue" | "research_get" | "research_board"
-        | "research_update" | "project_link" => crate::radar::command(&g, &op, v).await,
-        "board_field_layouts"
-        | "board_field_layout_save"
-        | "board_field_values"
-        | "board_field_values_save" => g.post(STORE, &op, v).await,
-        "research_started" if common::runtime::DESKTOP => crate::radar::started(&g, v).await,
-        "settings" => g.settings().await,
-        "archive_list" => g.post(STORE, &op, v).await,
-        "archive_note" | "archive_task" | "tender_decide" | "order_status"
+        "feed_read" | "feed_status" | "feed_refresh" | "feed_configure" | "pick"
+        | "detail_cached" | "detail_refresh" | "registry_progress" | "registry_columns" => {
+            crate::registry::command(&g, &op, v).await
+        }
+        "research_started" if common::runtime::DESKTOP => crate::research::started(&g, v).await,
+        // Manual phase changes do not update the work status of an agent.
+        "research_update" => g.post(STORE, &op, v).await,
+        "archive_note" | "archive_task" | "tender_decide" | "order_status" | "notes_board"
+        | "note_save" | "note_move" | "note_delete"
             if !common::runtime::DESKTOP =>
         {
             g.post(STORE, &op, v).await
         }
-        "tender_item" | "personal_task" | "bid_package" | "pick" | "detail_cached" => {
-            g.dispatch(&op, v).await
-        }
-        "detail_refresh" => crate::registry::refresh(&g, v).await,
-        "registry_progress" | "registry_columns" => g.post(STORE, &op, v).await,
-        "notes_board" | "note_save" | "note_move" | "note_delete" if !common::runtime::DESKTOP => {
-            g.post(STORE, &op, v).await
-        }
-        "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply" | "agents"
-        | "agent_get" | "agent_main" | "agent_save" | "research_link" => {
-            g.post(STORE, &op, v).await
-        }
-        "workspace_search" | "card_history" | "documents" | "purchase_groups" | "document_link" => {
-            g.post(STORE, &op, v).await
-        }
-        "purchase_board_remove" => g.post(STORE, &op, v).await,
-        "purchase_save" => crate::board::save(&g, v).await,
-        "kanzo_publish" => g.publish(v).await,
-        "task_context" | "role_save" | "view_save" => g.post(STORE, &op, v).await,
+        "feed_save"
+        | "feed_exclude"
+        | "research_enqueue"
+        | "research_get"
+        | "research_board"
+        | "project_link"
+        | "board_field_layouts"
+        | "board_field_layout_save"
+        | "board_field_values"
+        | "board_field_values_save"
+        | "settings"
+        | "archive_list"
+        | "tender_item"
+        | "personal_task"
+        | "bid_package"
+        | "knowledge_get"
+        | "knowledge_save"
+        | "notes_search"
+        | "research_reply"
+        | "agents"
+        | "agent_get"
+        | "agent_main"
+        | "agent_save"
+        | "research_link"
+        | "workspace_search"
+        | "card_history"
+        | "documents"
+        | "purchase_groups"
+        | "document_link"
+        | "purchase_board_remove"
+        | "purchase_save"
+        | "kanzo_publish"
+        | "task_context"
+        | "role_save"
+        | "view_save" => crate::kanban::command(&g, &op, v).await,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match r {

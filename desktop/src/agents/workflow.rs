@@ -76,7 +76,7 @@ fn dispatch(window: &tauri::WebviewWindow, job: &Value) -> Result<()> {
         }
     };
     let prompt = format!(
-        "{} Тендер {}. Используй MCP zakaz-spb. Сначала перечитай research_get и проверь актуальный этап. Настройки агента: {}",
+        "{} Тендер {}. Используй MCP zakaz-spb-kanban для журнала и zakaz-spb-registry для реестра. Сначала перечитай research_get и проверь актуальный этап. Настройки агента: {}",
         action,
         job["id"],
         agent["prompt"].as_str().unwrap_or_default()

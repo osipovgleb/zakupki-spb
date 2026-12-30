@@ -126,7 +126,9 @@ const LATEST:&str="SELECT r.body,r.recorded_at,
     (SELECT count(*) FROM research_links x WHERE x.profile=r.profile AND x.purchase=r.purchase),
     (SELECT t.project FROM research_transfers t WHERE t.source_key=i.source_key),
     i.source_key IN (SELECT source_key FROM closed_sources), c.stage,
-    (SELECT column_id FROM research_columns m WHERE m.profile=r.profile AND m.purchase=r.purchase AND m.revision=r.revision)
+    (SELECT column_id FROM research_columns m WHERE m.profile=r.profile AND m.purchase=r.purchase AND m.revision=r.revision),
+    (SELECT change FROM card_changes x WHERE x.profile=c.profile AND x.purchase=c.purchase
+        AND x.stage IS NOT x.previous_stage ORDER BY x.revision DESC LIMIT 1)
     FROM research r
     JOIN purchase_identities i ON i.profile=r.profile AND i.purchase=r.purchase
     JOIN cards c ON c.profile=r.profile AND c.purchase=r.purchase AND c.revision=(
@@ -149,6 +151,7 @@ fn latest(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<Ve
         item["archived"] = json!(row.get::<_, bool>(10)?);
         item["column"] = json!(row.get::<_, Option<String>>(12)?);
         super::workflow::legacy_state(&mut item, &row.get::<_, String>(11)?);
+        item["stage_change"] = serde_json::from_str(row.get_ref(13)?.as_str()?)?;
         if let Some(project) = row.get::<_, Option<String>>(9)? {
             item["destination"] = json!(project);
         }
@@ -213,12 +216,21 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
     }
     if op == "research_get" {
         let mut item = old.ok_or(Fault::Missing)?;
-        let mut query=tx.prepare("SELECT body,recorded_at FROM research WHERE profile=?1 AND purchase=?2 ORDER BY revision DESC")?;
+        let mut query = tx.prepare(
+            "SELECT r.body,r.recorded_at,a.actor FROM research r
+            LEFT JOIN research_authors a USING(profile,purchase,revision)
+            WHERE r.profile=?1 AND r.purchase=?2 ORDER BY r.revision DESC",
+        )?;
         let mut history = vec![];
         let mut rows = query.query(params![profile, id])?;
         while let Some(row) = rows.next()? {
             let mut entry: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
             entry["recorded_at"] = json!(row.get::<_, String>(1)?);
+            entry["actor"] = serde_json::from_str(
+                row.get::<_, Option<String>>(2)?
+                    .as_deref()
+                    .unwrap_or("null"),
+            )?;
             history.push(entry);
         }
         item["history"] = json!(history);

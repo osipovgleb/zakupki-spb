@@ -16,7 +16,7 @@
 
 ```sh
 docker compose up --build -d --wait
-docker compose exec -T mcp /mcp call board
+docker compose exec -T mcp /mcp kanban call board
 ```
 
 Откройте [Kanzo](http://127.0.0.1:8787/). Если порт занят, задайте `MCP_PORT` в локальном `.env` и поменяйте порт в ссылках. Для остановки используйте `docker compose down`.
@@ -75,40 +75,63 @@ docker compose exec -T mcp /mcp call board
 
 ## Подключение к версии Docker
 
-Streamable HTTP доступен на `http://127.0.0.1:8787/mcp`. [Пример конфигурации Codex](mcp.example.toml) можно добавить в конфиг доверенного локального клиента. Регистрация через меню Mac подключает только настольную базу. Встроенный CLI обращается к тому же MCP через HTTP. Аргументы передаются JSON-объектом или через stdin с `-`.
+MCP работает по двум маршрутам Streamable HTTP на одном локальном порту. Каждый сервер публикует и принимает только свои инструменты. В [примере конфигурации Codex](mcp.example.toml) можно оставить один раздел или оба. Приложение на Mac регистрирует два адаптера для своей базы по [отдельной инструкции](DESKTOP.md).
+
+| Сервер | Адрес в Compose | Назначение |
+| --- | --- | --- |
+| `zakaz-spb-kanban` | `http://127.0.0.1:8787/mcp/kanban` | Локальные доски, закупки, исследования и данные пользователя |
+| `zakaz-spb-registry` | `http://127.0.0.1:8787/mcp/registry` | Публичный поиск, снимки, лента и проверка изменений |
+
+В CLI укажите раздел перед `list`, `discover` или `call`. Аргументы передаются JSON-объектом или через stdin с `-`. Для частных данных используйте stdin. Команда `health` проверяет весь процесс.
 
 ```sh
-docker compose exec -T mcp /mcp discover
-docker compose exec -T mcp /mcp list
-docker compose exec -T mcp /mcp call search '{"filters":{"inn":"7802942961"}}'
-docker compose exec -T mcp /mcp call pick '{"terms":["бумага","картридж"],"filters":{"min":"30000","max_offers":2},"pages":3,"min_hours":4,"top":5}'
-docker compose exec -T mcp /mcp call detail '{"id":"867906"}'
-docker compose exec -T mcp /mcp call offers '{"id":"867906"}'
+docker compose exec -T mcp /mcp kanban list
+docker compose exec -T mcp /mcp registry list
+docker compose exec -T mcp /mcp kanban call research_board
+docker compose exec -T mcp /mcp registry call search '{"filters":{"inn":"7802942961"}}'
+docker compose exec -T mcp /mcp registry call pick '{"terms":["бумага","картридж"],"filters":{"min":"30000","max":"300000","max_offers":2},"pages":3,"min_hours":4,"top":5}'
+docker compose exec -T mcp /mcp registry call detail_refresh '{"id":"867906"}'
 ```
+
+### Реестр
 
 | Инструменты | Назначение |
 | --- | --- |
-| `search`, `categories` | Страница реестра и поиск ID в классификаторе |
-| `pick` | Подбор открытых закупок по условиям |
-| `detail_cached` | Локальная копия карточки, условий, оферт и ссылок на скачанные файлы по внутреннему ID |
-| `detail`, `offers`, `history` | Проверка состава и оферт в реестре, локальная история изменений публичных данных |
-| `price_upsert`, `price_list` | Себестоимость единицы по SKU, обновление пачками до 100 строк |
-| `feedback_add`, `feedback_list` | Журнал оценок закупок |
-| `board`, `card_save`, `card_history` | Карточки, решения и итоги договоров с историей версий |
-| `research_enqueue`, `research_get`, `research_update` | Поставить тендер в очередь без запуска модели, прочитать журнал и связанные закупки, записать этап и расчёт |
-| `project_link` | Разместить общую рабочую карточку на выбранной доске |
-| `workspace_search` | Локальный поиск по закупкам, документам и прайсам |
-| `documents` | Метаданные файлов, при необходимости по закупке |
-| `kanzo_boards`, `kanzo_board`, `kanzo_task`, `kanzo_publish`, `kanzo_update` | Поиск и чтение задач, привязка, статус, метки и комментарии |
-| `agents`, `agent_get`, `agent_save` | Пользовательские агенты, инструкции и параметры модели |
-| `knowledge_get`, `notes_search`, `board_field_values` | Общие условия подбора, заметки и значения дополнительных полей карточек |
-| `roles`, `role_save`, `views`, `view_save`, `task_context` | Роли, виды, связь с закупкой и журнал |
+| `search`, `pick`, `categories` | Страница реестра, подбор по условиям и поиск ID в классификаторе |
+| `detail`, `offers`, `detail_refresh` | Состав, оферты и совместная сверка с перечнем изменений |
+| `detail_cached`, `history` | Локальная копия карточки с публичными файлами и история снимков |
+| `feed_status`, `feed_read`, `feed_refresh`, `feed_configure` | Интервал, содержимое ленты с исключёнными строками, фоновое обновление и настройки |
+| `registry_columns`, `registry_progress` | Столбцы таблицы и готовность загрузки |
+
+### Канбан
+
+| Инструменты | Назначение |
+| --- | --- |
+| `feed_save`, `feed_exclude` | Сохранение из ленты, исключение тендера без журнала и возврат |
+| `board`, `card_save`, `purchase_save`, `card_history`, `workspace_search` | Карточки, решения, история и поиск. В `card_save` суммы задаются в копейках, в форме `purchase_save` строками в рублях |
+| `research_board`, `research_enqueue`, `research_get`, `research_update`, `research_reply`, `research_link` | Доска, очередь, журнал, перенос существующего комментария Kanzo и связь с отдельной закупкой |
+| `tender_item`, `order_status`, `personal_task`, `research_decline`, `tender_decide`, `bid_package` | План и фактическое состояние позиций, вопросы владельцу, обоснованный отказ, размещение и архив исследования, черновик заявки |
+| `purchase_groups`, `project_link`, `purchase_board_remove`, `archive_list`, `archive_task` | Размещения, исключения, архив и возврат задач |
+| `kanzo_boards`, `kanzo_board`, `kanzo_task`, `kanzo_publish`, `kanzo_update`, `task_context` | Список досок, фильтры задач, публикация общей карточки, редактирование задач и комментарии |
+| `kanzo_project_create`, `kanzo_project_update`, `kanzo_project_move`, `kanzo_project_delete` | Создание, настройка, порядок и удаление тематических досок |
+| `kanzo_task_create`, `kanzo_task_move`, `kanzo_task_delete`, `kanzo_comment_delete` | Работа с самостоятельными задачами и комментариями. Для закупок меняйте размещения |
+| `notes_board`, `notes_search`, `note_save`, `note_move`, `archive_note`, `note_delete` | Обычные заметки и напоминания. Выполнение и ответы на личные задачи остаются у владельца |
+| `board_field_layouts`, `board_field_layout_save`, `board_field_values`, `board_field_values_save` | Схемы и значения дополнительных полей, включая скрытые |
+| `documents`, `document_link` | Метаданные файлов и связь с закупкой |
+| `price_upsert`, `price_list`, `feedback_add`, `feedback_list` | Прайс и история оценок |
+| `knowledge_get`, `knowledge_save`, `knowledge_append`, `similar_chats` | Правила, опыт и похожие закупки |
+| `agents`, `agent_get`, `agent_save`, `agent_main` | Инструкции, параметры и выбор главного агента |
+| `settings`, `roles`, `role_save`, `views`, `view_save` | Роли и сохранённые виды |
+
+Для строк ленты используйте внутренний ID реестра. У `research_enqueue` передайте `from_feed=true`, если источник — лента. Для последующих операций на доске берите возвращённый `id`. При наличии `next_offset` передавайте его как `offset` для следующей страницы.
+
+Вызовы MCP не запускают агента по кнопке «Исследовать». Подтверждение участия, подачи и победы доступно владельцу. Передача файлов остаётся в HTTP-маршрутах приложения. Управление чатами, расписаниями и очисткой данных выполняется в приложении на Mac.
 
 По умолчанию `pick` ищет каждую тему в общем поиске и в названиях позиций, объединяет результаты по ID, исключает истёкшие и сортирует по числу оферт, затем по сроку. Неизвестное число оферт не считается нулём. Есть сортировки `competition`, `deadline`, `price`, `newest`. Выборка ограничена 40 запросами страниц на один подбор, до 100 строк в ответе. Сверяйте `all_pages_read`, `matched` и `shown`. Предпочтения, прайсы и оценки интерпретирует агент. Для расчёта выгоды нужно сопоставить позиции, количества, доставку и прочие расходы. Малое число оферт само по себе не гарантирует прибыль.
 
 ## Устройство
 
-Порядок модулей и стилей задаёт [assets.list](mcp/src/assets.list). Его используют [сборка интерфейса](mcp/build.rs), локальный стенд и проверка приложения для Mac. В [tools.rs](mcp/src/tools.rs) описаны инструменты MCP, в [client.rs](mcp/src/client.rs) находится консольный клиент. За [инструкции агенту](mcp/src/agents/assignment.js), [выбор модели](mcp/src/agents/models.js), [знания](mcp/src/knowledge.js), [настройки](mcp/src/settings.js) и [поля досок](mcp/src/board-fields.js) отвечают отдельные модули.
+Порядок модулей и стилей задаёт [assets.list](mcp/src/assets.list). Его используют [сборка интерфейса](mcp/build.rs), локальный стенд и проверка приложения для Mac. Каталоги [канбана](mcp/src/tools/kanban.rs) и [реестра](mcp/src/tools/registry.rs) подключаются в [tools.rs](mcp/src/tools.rs). [Клиент](mcp/src/client.rs) обслуживает CLI и stdio. За [инструкции агенту](mcp/src/agents/assignment.js), [выбор модели](mcp/src/agents/models.js), [знания](mcp/src/knowledge.js), [настройки](mcp/src/settings.js) и [поля досок](mcp/src/board-fields.js) отвечают отдельные модули.
 
 - `registry` читает публичный реестр через GET, выдерживая паузу не менее секунды между началами запросов. [Описание методов](REGISTRY.md).
 - `mcp` отдаёт доску, формы договоров и [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/changelog) через `rmcp`. Он не хранит клиентских сессий и ключей моделей.

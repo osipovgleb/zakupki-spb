@@ -5,7 +5,40 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-pub async fn cached(g: &Gateway, args: Value) -> Result<Value> {
+pub async fn command(g: &Gateway, op: &str, args: Value) -> Result<Value> {
+    match op {
+        "feed_read" | "feed_status" | "feed_refresh" | "feed_configure" => {
+            crate::feed::command(g, op, args).await
+        }
+        "detail_cached" => cached(g, args).await,
+        "detail_refresh" => refresh(g, args).await,
+        "registry_progress" | "registry_columns" | "history" => g.post(STORE, op, args).await,
+        _ => query(g, op, args).await,
+    }
+}
+
+// Only these five public requests may cross the registry boundary.
+pub(super) async fn query(g: &Gateway, op: &str, args: Value) -> Result<Value> {
+    let kind = match op {
+        "search" | "pick" => "summary",
+        "offers" | "detail" => op,
+        "categories" => return g.post(REGISTRY, op, args).await,
+        _ => bail!("Неизвестная команда реестра"),
+    };
+    let mut answer = g.post(REGISTRY, op, args).await?;
+    let rows = if kind == "summary" {
+        answer["rows"].clone()
+    } else {
+        json!([&answer])
+    };
+    let data = json!({"kind":kind,"observed_at":answer["fetched_utc"],"rows":rows});
+    if let Err(e) = g.post(STORE, "observe", data).await {
+        answer["history_warning"] = json!(format!("Снимок не сохранён: {e}"));
+    }
+    Ok(answer)
+}
+
+async fn cached(g: &Gateway, args: Value) -> Result<Value> {
     let mut result = g.post(STORE, "detail_cached", args).await?;
     if let Some(files) = result
         .get_mut("detail")
@@ -21,14 +54,15 @@ pub async fn cached(g: &Gateway, args: Value) -> Result<Value> {
 }
 
 async fn check(g: &Gateway, op: &str, args: &Value) -> Result<()> {
-    let data = g.dispatch(op, args.clone()).await?;
+    let data = query(g, op, args.clone()).await?;
     if let Some(error) = data["history_warning"].as_str() {
         bail!("{error}")
     }
     Ok(())
 }
 
-pub async fn refresh(g: &Gateway, args: Value) -> Result<Value> {
+async fn refresh(g: &Gateway, args: Value) -> Result<Value> {
+    let args = json!(serde_json::from_value::<common::Id>(args)?);
     let before = cached(g, args.clone()).await?;
     ensure!(
         before["excluded"] != true,

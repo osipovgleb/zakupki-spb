@@ -1,6 +1,7 @@
 //! Types and local transport settings shared by the three services.
 pub const WORKSPACE_SCOPE: &str = "local";
 
+pub mod fields;
 pub mod research;
 pub mod runtime;
 pub mod workflow;
@@ -234,11 +235,12 @@ pub struct Documents {
     #[serde(default)]
     pub offset: u32,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentLink {
     pub document: i64,
     pub revision: i64,
+    #[schemars(skip)]
     pub profile: Option<String>,
     pub id: Option<String>,
 }
@@ -312,6 +314,16 @@ pub struct Board {
 #[serde(deny_unknown_fields, default)]
 pub struct Page {
     pub offset: u32,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeEdit {
+    pub knowledge: Option<i64>,
+    pub revision: u32,
+    pub code: Option<String>,
+    pub title: String,
+    pub description: String,
 }
 
 #[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
@@ -406,6 +418,16 @@ pub struct KanzoBoard {
 #[serde(deny_unknown_fields)]
 pub struct TaskEdit {
     pub task: i64,
+    /// For an independent task only. Use project_link for a purchase.
+    pub project: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub url: Option<String>,
+    pub human: Option<bool>,
+    /// 0 through 3 as a string, or an empty string to clear.
+    pub priority: Option<String>,
+    /// Comma-separated Kanzo task keys. Empty string clears dependencies.
+    pub waits_on: Option<String>,
     /// One of todo, doing, review, done. This is a work status, never a contract decision.
     pub status: Option<String>,
     /// Replacement list of Kanzo tags. Omit to preserve.

@@ -1,44 +1,10 @@
 use super::{Fault, bad, required, valid_key, valid_url};
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
+use common::fields::{Entry, Kind, Layout};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Text,
-    Number,
-    Date,
-    Checkbox,
-    Url,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Field {
-    id: String,
-    title: String,
-    kind: Kind,
-    visible: bool,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Layout {
-    revision: u32,
-    hidden: Vec<String>,
-    fields: Vec<Field>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    revision: u32,
-    values: Map<String, Value>,
-}
 
 fn layout(db: &Connection, board: &str) -> Result<Layout> {
     let entry: Option<(u32, String)> = db

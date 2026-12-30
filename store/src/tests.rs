@@ -12,6 +12,7 @@ fn card() -> Value {
 }
 
 mod agents;
+mod authors;
 mod board_fields;
 mod cards;
 mod documents;

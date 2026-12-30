@@ -10,7 +10,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-const NAME: &str = "zakaz-spb";
+pub(crate) const KANBAN: &str = "zakaz-spb-kanban";
+pub(crate) const REGISTRY: &str = "zakaz-spb-registry";
+pub(crate) const SERVERS: [(&str, &str); 2] = [(KANBAN, "kanban"), (REGISTRY, "registry")];
 
 pub(crate) struct Codex {
     program: PathBuf,
@@ -63,49 +65,71 @@ impl Codex {
         Ok(output.stdout)
     }
 
-    fn connected(&self) -> Result<bool> {
+    // Validate both names before changing either entry. A partial configuration
+    // can be completed or removed without touching unrelated Codex servers.
+    fn connected(&self) -> Result<Vec<&'static str>> {
         let entries: Vec<Value> = serde_json::from_slice(&self.cli(&["list", "--json"])?)?;
-        let Some(item) = entries.iter().find(|v| v["name"] == NAME) else {
-            return Ok(false);
-        };
-        let t = &item["transport"];
-        ensure!(
-            t["type"] == "stdio"
-                && t["command"] == json!(self.adapter)
-                && t["args"] == json!(["stdio"]),
-            "Имя zakaz-spb уже занято другой настройкой Codex. Она сохранена."
-        );
-        ensure!(
-            item["enabled"] == true,
-            "Сервер zakaz-spb отключён в настройках Codex."
-        );
-        Ok(true)
+        let mut found = vec![];
+        for (name, part) in SERVERS {
+            let Some(item) = entries.iter().find(|v| v["name"] == name) else {
+                continue;
+            };
+            let t = &item["transport"];
+            ensure!(
+                t["type"] == "stdio"
+                    && t["command"] == json!(self.adapter)
+                    && t["args"] == json!([part, "stdio"]),
+                "Имя {name} уже занято другой настройкой Codex. Она сохранена."
+            );
+            ensure!(
+                item["enabled"] == true,
+                "Сервер {name} отключён в настройках Codex."
+            );
+            found.push(name);
+        }
+        Ok(found)
     }
+
     fn change(&self, enable: bool) -> Result<()> {
-        if self.connected()? == enable {
-            return Ok(());
-        }
-        if enable {
-            self.cli(&[
-                "add",
-                NAME,
-                "--",
-                self.adapter.to_str().context("Путь к MCP")?,
-                "stdio",
-            ])?;
-        } else {
-            self.cli(&["remove", NAME])?;
+        let current = self.connected()?;
+        for (name, part) in SERVERS {
+            if current.contains(&name) == enable {
+                continue;
+            }
+            if enable {
+                self.cli(&[
+                    "add",
+                    name,
+                    "--",
+                    self.adapter.to_str().context("Путь к MCP")?,
+                    part,
+                    "stdio",
+                ])?;
+            } else {
+                self.cli(&["remove", name])?;
+            }
         }
         ensure!(
-            self.connected()? == enable,
-            "Проверьте запись zakaz-spb в Codex."
+            self.connected()?.len() == if enable { SERVERS.len() } else { 0 },
+            "Проверьте настройки серверов закупок в Codex."
         );
         Ok(())
     }
-    // Use the same stdio command as Codex and genuinely read the store. Never echo its rows.
+
     fn probe(&self) -> Result<usize> {
+        let mut count = 0;
+        for (name, part) in SERVERS {
+            count += self
+                .probe_part(name, part)
+                .with_context(|| format!("Не отвечает {name}"))?;
+        }
+        Ok(count)
+    }
+
+    // Exercise both local services without fetching tenders or echoing private data.
+    fn probe_part(&self, name: &str, part: &str) -> Result<usize> {
         let mut child = Command::new(&self.adapter)
-            .arg("stdio")
+            .args([part, "stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -134,21 +158,35 @@ impl Codex {
                     }
                 }
             };
-            send(
+            let info = send(
                 1,
                 "initialize",
                 json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"zakaz-check","version":"1"}}),
             )?;
+            ensure!(
+                info["serverInfo"]["name"] == name,
+                "Неверное имя сервера MCP"
+            );
             send(0, "notifications/initialized", json!({}))?;
             let list = send(2, "tools/list", json!({}))?;
             let count = list["tools"]
                 .as_array()
                 .context("Нет инструментов MCP")?
                 .len();
-            let board = send(3, "tools/call", json!({"name":"board","arguments":{}}))?;
+            let tool = if name == KANBAN {
+                "board"
+            } else {
+                "feed_status"
+            };
+            let result = send(3, "tools/call", json!({"name":tool,"arguments":{}}))?;
+            let data = &result["structuredContent"];
             ensure!(
-                board["structuredContent"]["items"].is_array(),
-                "Не удалось прочитать список закупок"
+                if name == KANBAN {
+                    data["items"].is_array()
+                } else {
+                    data["refreshing"].is_boolean()
+                },
+                "Некорректный ответ {tool}"
             );
             Ok(count)
         })();
@@ -161,15 +199,18 @@ impl Codex {
 pub fn action(window: &tauri::WebviewWindow, id: &str) -> Result<()> {
     let cli = Codex::find()?;
     let connected = cli.connected()?;
-    let mut status = if connected {
-        "Запись zakaz-spb есть в настройках Codex."
-    } else {
-        "Чтобы добавить сервер, выберите «Codex → Подключить…»."
+    let mut status = match connected.len() {
+        2 => "Оба сервера подключены к Codex.".to_owned(),
+        1 => format!(
+            "Подключён только {}. Выберите «Codex → Подключить…» для второго сервера.",
+            connected[0]
+        ),
+        _ => "Чтобы добавить серверы, выберите «Codex → Подключить…».".to_owned(),
     };
     match id {
-        "connect" if !connected => {
+        "connect" if connected.len() < SERVERS.len() => {
             let text = format!(
-                "Добавить MCP-сервер zakaz-spb в настройки Codex?\n\n{} stdio\n\nCodex сможет читать и изменять закупки, задачи и другие данные приложения, пока приложение открыто.",
+                "Подключить {KANBAN} и {REGISTRY} к Codex?\n\n{}\n\nCodex сможет читать реестр и изменять локальные закупки, задачи и другие данные открытого приложения.",
                 cli.adapter.display()
             );
             if !confirm(window, &text, "Подключить") {
@@ -177,24 +218,25 @@ pub fn action(window: &tauri::WebviewWindow, id: &str) -> Result<()> {
             }
             cli.probe()?;
             cli.change(true)?;
-            status = "Сервер добавлен. Откройте новый чат в Codex. Если инструменты не появились, перезапустите Codex.";
+            status = "Серверы подключены. Откройте новый чат в Codex.".to_owned();
         }
         "disconnect" => {
-            if connected
-                && confirm(
-                    window,
-                    "Убрать сервер zakaz-spb из настроек Codex? База и карточки сохранятся. Открытые сеансы могут работать до перезапуска Codex.",
-                    "Отключить",
-                )
-            {
+            if connected.is_empty() {
+                notice(window, "Codex", "Серверы ещё не подключены.");
+            } else if confirm(
+                window,
+                &format!(
+                    "Убрать {} из настроек Codex? База и карточки сохранятся.",
+                    connected.join(", ")
+                ),
+                "Отключить",
+            ) {
                 cli.change(false)?;
                 notice(
                     window,
                     "Codex отключён",
-                    "Запись zakaz-spb удалена. Для завершения открытых сеансов перезапустите Codex.",
+                    "Подключения удалены. Для завершения открытых сеансов перезапустите Codex.",
                 );
-            } else if !connected {
-                notice(window, "Codex", "Сервер ещё не подключён.");
             }
             return Ok(());
         }
@@ -205,7 +247,7 @@ pub fn action(window: &tauri::WebviewWindow, id: &str) -> Result<()> {
         window,
         "Связь с приложением проверена",
         &format!(
-            "MCP отвечает. Доступно инструментов — {count}. Список закупок доступен.\n\n{status}"
+            "MCP отвечает. Доступно инструментов — {count}. Список закупок и состояние ленты доступны.\n\n{status}"
         ),
     );
     Ok(())
@@ -244,16 +286,30 @@ mod tests {
         cli.adapter = env::var_os("ZAKAZ_TEST_ADAPTER")
             .context("Missing test adapter")?
             .into();
-        assert!(!cli.connected()?);
+        assert!(cli.connected()?.is_empty());
         cli.change(true)?;
         cli.change(true)?;
-        assert!(cli.connected()?);
+        assert_eq!(cli.connected()?, [KANBAN, REGISTRY]);
         assert!(cli.probe()? >= 20);
         cli.change(false)?;
-        cli.cli(&["add", NAME, "--", "/usr/bin/false"])?;
+        cli.cli(&[
+            "add",
+            KANBAN,
+            "--",
+            cli.adapter.to_str().unwrap(),
+            "kanban",
+            "stdio",
+        ])?;
+        assert_eq!(cli.connected()?, [KANBAN]);
+        cli.change(true)?;
+        assert_eq!(cli.connected()?, [KANBAN, REGISTRY]);
+        cli.change(false)?;
+        cli.cli(&["add", REGISTRY, "--", "/usr/bin/false"])?;
         assert!(cli.change(false).is_err());
         assert!(cli.change(true).is_err());
-        assert!(String::from_utf8(cli.cli(&["get", NAME, "--json"])?)?.contains("/usr/bin/false"));
+        assert!(
+            String::from_utf8(cli.cli(&["get", REGISTRY, "--json"])?)?.contains("/usr/bin/false")
+        );
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

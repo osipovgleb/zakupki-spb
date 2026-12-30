@@ -60,6 +60,7 @@ impl Sqlite {
         )?;
         db.execute_batch(include_str!("../board-fields.sql"))?;
         super::tenders::init(&db)?;
+        db.execute_batch(include_str!("../authors.sql"))?;
         db.execute_batch(include_str!("../workflow.sql"))?;
         super::agents::init(&mut db)?;
         // Workers live in the parent desktop process, never across application restarts.
@@ -80,6 +81,29 @@ impl Sqlite {
 }
 
 impl Repository for Sqlite {
+    fn set_author(&mut self, source: &str) -> Result<()> {
+        // The gateway supplies the channel, never the card or tool arguments.
+        // Resolve an agent against the actual live chat, not the current star.
+        let actor = match source {
+            "ui" | "system" | "mcp" => Some(json!({"kind":source}).to_string()),
+            _ => match source.strip_prefix("mcp/") {
+                Some(writer) => self
+                    .0
+                    .query_row(
+                        "SELECT json_object('kind','agent','name',c.agent) FROM chat_writers w
+                     JOIN chats c USING(thread) WHERE w.writer=?1 AND c.phase='working'",
+                        [writer],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .or_else(|| Some(json!({"kind":"mcp"}).to_string())),
+                None => None,
+            },
+        };
+        self.0
+            .execute("UPDATE request_author SET actor=?1", [actor])?;
+        Ok(())
+    }
     fn registry(&self, op: &str, data: Value) -> Result<Value> {
         super::registry::command(&self.0, op, data)
     }
@@ -193,6 +217,7 @@ impl Repository for Sqlite {
             }
             Operation::Start {
                 thread,
+                writer,
                 agent,
                 revision,
                 task,
@@ -206,6 +231,12 @@ impl Repository for Sqlite {
                 let subject: String = message.chars().take(120).collect();
                 let inserted=tx.execute("INSERT INTO chats(thread,agent,revision,task,model,subject,options,phase) VALUES (?1,?2,?3,?4,?5,?6,?7,'working') ON CONFLICT DO NOTHING",params![thread,agent,revision,task,model,subject,serde_json::to_string(&options)?])?;
                 ensure!(inserted == 1, Fault::Conflict);
+                if let Some(writer) = writer {
+                    tx.execute(
+                        "INSERT INTO chat_writers VALUES(?1,?2)",
+                        params![thread, writer],
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO chat_messages(thread,role,message) VALUES(?1,'user',?2)",
                     params![thread, message],
@@ -215,6 +246,7 @@ impl Repository for Sqlite {
             }
             Operation::Append {
                 thread,
+                writer,
                 role,
                 message,
             } => {
@@ -223,6 +255,13 @@ impl Repository for Sqlite {
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let count=tx.execute("UPDATE chats SET phase=CASE WHEN ?2='user' THEN 'working' ELSE phase END, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",params![thread,role])?;
                 ensure!(count == 1, super::bad("Чат не найден"));
+                if let Some(writer) = writer {
+                    tx.execute(
+                        "INSERT INTO chat_writers VALUES(?1,?2)
+                        ON CONFLICT(thread) DO UPDATE SET writer=excluded.writer",
+                        params![thread, writer],
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO chat_messages(thread,role,message) VALUES(?1,?2,?3)",
                     params![thread, role, message],
@@ -422,7 +461,13 @@ impl Repository for Sqlite {
             params![k.profile, k.id],
         )?;
         ensure!(!items.is_empty(), Fault::Missing);
-        Ok(json!({"items":items}))
+        // Keep items round-trippable by card_save without author fields.
+        let changes = read_many(
+            &self.0,
+            "SELECT change FROM card_changes WHERE profile=?1 AND purchase=?2 ORDER BY revision DESC LIMIT 100",
+            params![k.profile, k.id],
+        )?;
+        Ok(json!({"items":items,"changes":changes}))
     }
     fn save_card(&mut self, c: Card) -> Result<Value> {
         self.exists(&c.profile)?;
