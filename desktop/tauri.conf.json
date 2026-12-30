@@ -1,0 +1,8 @@
+{
+  "productName": "Zakaz SPB",
+  "version": "0.1.0",
+  "identifier": "ru.zakaz-spb.desktop",
+  "build": { "frontendDist": "assets" },
+  "app": { "windows": [] },
+  "bundle": { "active": false }
+}

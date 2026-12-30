@@ -1,0 +1,20 @@
+[package]
+name = "zakaz-spb"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", default-features = false, features = ["wry", "custom-protocol"] }
+anyhow = "1"
+rfd = { version = "0.17", default-features = false }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true

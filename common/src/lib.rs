@@ -1,4 +1,5 @@
-//! Typed JSON inputs shared by all three services. No networking or mutable state.
+//! Types and local transport settings shared by the three services.
+pub mod runtime;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -259,6 +260,8 @@ pub struct Page {
 #[serde(deny_unknown_fields)]
 pub struct Role {
     pub name: String,
+    /// Optional legacy preference. The actual model is selected in Codex.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     pub prompt: String,
     pub revision: u32,

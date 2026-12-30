@@ -68,7 +68,6 @@ async fn command(
 ) -> Response {
     let r = match op.as_str() {
         "settings" => g.settings().await,
-        "run" => g.launch(v).await,
         "task_context" | "role_save" | "view_save" => g.post(STORE, &op, v).await,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -107,7 +106,9 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
         .path_and_query()
         .map(|s| s.as_str())
         .unwrap_or("/");
-    let mut upstream = g.0.request(req.method().clone(), format!("{KANZO}{pq}"));
+    let mut upstream = g
+        .client
+        .request(req.method().clone(), format!("{KANZO}{pq}"));
     if let Some(t) = req.headers().get(header::CONTENT_TYPE) {
         upstream = upstream.header(header::CONTENT_TYPE, t)
     }

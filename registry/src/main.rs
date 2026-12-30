@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::{SecondsFormat, Utc};
-use common::{Id, Pick, Search, Term};
+use common::{Id, Pick, Search, Term, runtime};
 use parse::{Query, SITE, digits};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -143,7 +143,11 @@ async fn main() -> Result<()> {
         .build()?;
     if env::args().nth(1).as_deref() == Some("health") {
         client
-            .get("http://127.0.0.1:8080/health")
+            .get(if runtime::DESKTOP {
+                "http://127.0.0.1:18780/health"
+            } else {
+                "http://127.0.0.1:8080/health"
+            })
             .send()
             .await?
             .error_for_status()?;
@@ -153,7 +157,7 @@ async fn main() -> Result<()> {
         client,
         next_request: Arc::new(Mutex::new(Instant::now())),
     };
-    let app=Router::new().route("/health",get(||async{"ok"}))
+    let app=Router::new()
         .route("/v1/validate",post(|Json(p):Json<Pick>|async move{reply(search::validate(p)).await}))
         .route("/v1/search",post(|State(s):State<Site>,Json(p):Json<Search>|async move{reply(s.search(p)).await}))
         .route("/v1/pick",post(|State(s):State<Site>,Json(p):Json<Pick>|async move{reply(s.pick(p)).await}))
@@ -161,7 +165,8 @@ async fn main() -> Result<()> {
         .route("/v1/offers",post(|State(s):State<Site>,Json(p):Json<Id>|async move{reply(s.single(p.id,true)).await}))
         .route("/v1/categories",post(|State(s):State<Site>,Json(p):Json<Term>|async move{reply(s.categories(p)).await}))
         .layer(DefaultBodyLimit::max(65536)).with_state(site);
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    let app = runtime::internal(app)?.route("/health", get(|| async { "ok" }));
+    let listener = tokio::net::TcpListener::bind(runtime::REGISTRY_BIND).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }

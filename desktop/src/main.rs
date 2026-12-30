@@ -1,0 +1,145 @@
+mod codex;
+mod services;
+
+use anyhow::Result;
+use std::process::Command;
+use tauri::{
+    Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    menu::{MenuBuilder, SubmenuBuilder},
+    webview::NewWindowResponse,
+};
+
+fn external(url: &Url) {
+    if matches!(url.scheme(), "https" | "http") && url.host_str().is_some() {
+        let _ = Command::new("/usr/bin/open").arg(url.as_str()).spawn();
+    }
+}
+
+fn launch() -> Result<()> {
+    let mut supervisor = Some(services::Supervisor::start()?);
+    let app = tauri::Builder::default()
+        .menu(|app| {
+            let app_menu = SubmenuBuilder::new(app, "Zakaz SPB")
+                .about_with_text("О программе Zakaz SPB", None)
+                .separator()
+                .text("folder", "Показать папку данных")
+                .separator()
+                .hide_with_text("Скрыть Zakaz SPB")
+                .hide_others_with_text("Скрыть остальные")
+                .show_all_with_text("Показать все")
+                .separator()
+                .quit_with_text("Завершить Zakaz SPB")
+                .build()?;
+            let edit = SubmenuBuilder::new(app, "Правка")
+                .undo_with_text("Отменить")
+                .redo_with_text("Повторить")
+                .separator()
+                .cut_with_text("Вырезать")
+                .copy_with_text("Скопировать")
+                .paste_with_text("Вставить")
+                .select_all_with_text("Выбрать всё")
+                .build()?;
+            let integrate = SubmenuBuilder::new(app, "Codex")
+                .text("connect", "Подключить…")
+                .text("check", "Проверить подключение")
+                .separator()
+                .text("disconnect", "Отключить…")
+                .build()?;
+            let window = SubmenuBuilder::new(app, "Окно")
+                .text("board", "Открыть Kanzo")
+                .text("contracts", "Закупки и договоры")
+                .text("refresh", "Обновить")
+                .separator()
+                .minimize_with_text("Свернуть")
+                .fullscreen_with_text("На весь экран")
+                .close_window_with_text("Закрыть окно")
+                .build()?;
+            MenuBuilder::new(app)
+                .items(&[&app_menu, &edit, &integrate, &window])
+                .build()
+        })
+        .on_menu_event(|app, event| {
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            let id = event.id().as_ref();
+            match id {
+                "board" | "contracts" => {
+                    let page = if id == "board" { "" } else { "purchases" };
+                    let _ = window.navigate(format!("{}{page}", services::URL).parse().unwrap());
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                "refresh" => {
+                    let _ = window.reload();
+                }
+                "folder" => {
+                    if let Ok(path) = services::data() {
+                        let _ = Command::new("/usr/bin/open").arg(path).spawn();
+                    }
+                }
+                "connect" | "check" | "disconnect" => {
+                    let id = id.to_owned();
+                    std::thread::spawn(move || {
+                        if let Err(e) = codex::action(&window, &id) {
+                            codex::notice(&window, "Подключение Codex", &format!("{e:#}"));
+                        }
+                    });
+                }
+                _ => (),
+            }
+        })
+        .setup(|app| {
+            let home = Url::parse(services::URL)?;
+            let origin = home.origin();
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
+                .title("Закупки Петербурга")
+                .inner_size(1290., 820.)
+                .min_inner_size(830., 560.)
+                .center()
+                .on_navigation(move |url| {
+                    if url.origin() == origin {
+                        true
+                    } else {
+                        external(url);
+                        false
+                    }
+                })
+                .on_new_window(|url, _| {
+                    external(&url);
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())?;
+    app.run(move |app, event| match event {
+        RunEvent::Exit => drop(supervisor.take()),
+        RunEvent::Reopen { .. } => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        _ => (),
+    });
+    Ok(())
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--services") {
+        services::supervise();
+    } else if let Err(e) = launch() {
+        rfd::MessageDialog::new()
+            .set_title("Закупки Петербурга")
+            .set_description(format!("{e:#}"))
+            .show();
+    }
+}

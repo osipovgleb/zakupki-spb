@@ -127,8 +127,8 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         "role_save" => {
             let r = decode!(Role);
             ensure!(
-                required(&r.name, 80) && required(&r.model, 180) && required(&r.prompt, 8000),
-                bad("Проверьте имя, модель и базовый промпт")
+                required(&r.name, 80) && r.model.len() <= 180 && required(&r.prompt, 8000),
+                bad("Проверьте имя и базовый промпт роли")
             );
             return repo.save_setting("role", json!(r));
         }
@@ -278,18 +278,29 @@ async fn request(
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("health") {
-        std::net::TcpStream::connect("127.0.0.1:8081")?;
+        std::net::TcpStream::connect(if runtime::DESKTOP {
+            runtime::STORE_BIND
+        } else {
+            "127.0.0.1:8081"
+        })?;
         return Ok(());
     }
     let db: Db = Arc::new(Mutex::new(Box::new(sqlite::Sqlite::open(
-        "/data/zakupki.sqlite3",
+        runtime::data_dir()?
+            .join("zakupki.sqlite3")
+            .to_str()
+            .context("Путь к БД")?,
     )?)));
     let app = Router::new()
-        .route("/health", get(|| async { "ok" }))
         .route("/v1/{op}", post(request))
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
         .with_state(db);
-    axum::serve(tokio::net::TcpListener::bind("0.0.0.0:8081").await?, app).await?;
+    let app = runtime::internal(app)?.route("/health", get(|| async { "ok" }));
+    axum::serve(
+        tokio::net::TcpListener::bind(runtime::STORE_BIND).await?,
+        app,
+    )
+    .await?;
     Ok(())
 }
 

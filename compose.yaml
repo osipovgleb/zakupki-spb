@@ -15,16 +15,6 @@ services:
     build: ./kanzo
     networks: [kanzo_api]
     volumes: ["kanzo_data:/data"]
-  agents:
-    <<: *base
-    build: {context: ., target: agents}
-    networks: [agent_api, model_outbound]
-    environment:
-      MODEL_BASE_URL: ${MODEL_BASE_URL:-}
-      MODEL_API_KEY: ${MODEL_API_KEY:-}
-    healthcheck:
-      <<: *probe
-      test: ["CMD", "/agents", "health"]
   registry:
     <<: *base
     build: {context: ., target: registry}
@@ -43,10 +33,9 @@ services:
   mcp:
     <<: *base
     build: {context: ., target: mcp}
-    networks: [local, registry_api, store_api, kanzo_api, agent_api]
+    networks: [local, registry_api, store_api, kanzo_api]
     depends_on:
       kanzo: {condition: service_started}
-      agents: {condition: service_healthy}
       registry: {condition: service_healthy}
       store: {condition: service_healthy}
     ports:
@@ -56,8 +45,6 @@ services:
       test: ["CMD", "/mcp", "health"]
 networks:
   kanzo_api: {internal: true}
-  agent_api: {internal: true}
-  model_outbound: {}
   registry_api: {internal: true}
   store_api: {internal: true}
   local: {}

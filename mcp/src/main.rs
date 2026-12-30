@@ -18,20 +18,28 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{env, io::Read, time::Duration};
 
-const REGISTRY: &str = "http://registry:8080";
-const LOCAL: &str = "http://127.0.0.1:8787";
+use common::runtime::{LOCAL, REGISTRY, STORE};
 const VERSION: &str = "2026-07-28";
 
 #[derive(Clone)]
-struct Gateway(Client);
+struct Gateway {
+    client: Client,
+    via_mcp: bool,
+}
 
-const STORE: &str = "http://store:8081";
+fn authenticated(request: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
+    Ok(if runtime::DESKTOP {
+        request.bearer_auth(
+            runtime::token().map_err(|_| anyhow::anyhow!("Откройте Zakaz SPB на Mac"))?,
+        )
+    } else {
+        request
+    })
+}
 
 impl Gateway {
     async fn post(&self, base: &str, op: &str, args: impl Serialize) -> Result<Value> {
-        let res = self
-            .0
-            .post(format!("{base}/v1/{op}"))
+        let res = authenticated(self.client.post(format!("{base}/v1/{op}")))?
             .json(&args)
             .send()
             .await?;
@@ -90,6 +98,18 @@ impl Gateway {
         Ok(answer)
     }
     async fn forward(&self, operation: &str, args: impl Serialize) -> CallToolResult {
+        if self.via_mcp {
+            let reply = rpc(
+                &self.client,
+                "tools/call",
+                json!({"name":operation,"arguments":args}),
+            )
+            .await;
+            return match reply.and_then(|result| Ok(serde_json::from_value(result)?)) {
+                Ok(result) => result,
+                Err(error) => CallToolResult::structured_error(json!({"error":error.to_string()})),
+            };
+        }
         match self.dispatch(operation, json!(args)).await {
             Ok(v) => CallToolResult::structured(v),
             Err(e) => CallToolResult::structured_error(json!({"error":e.to_string()})),
@@ -144,7 +164,7 @@ impl Gateway {
         self.forward("kanzo_update", p).await
     }
     #[tool(
-        description = "Список общих ролей агентов, моделей, промптов и версий.",
+        description = "Роли для Codex, базовые промпты и версии. Модель выбирается в Codex.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -155,7 +175,7 @@ impl Gateway {
         self.forward("roles", p).await
     }
     #[tool(
-        description = "Сохранить роль по названию. revision=0 для создания, текущая версия для правки.",
+        description = "Сохранить роль для Codex по названию и промпту. revision=0 для создания, текущая версия для правки.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -391,6 +411,48 @@ impl Gateway {
     }
 }
 
+// Both CLI and Codex use the app's gateway. One process serializes Kanzo publication.
+// Read the new credential on each call so surviving Codex sessions can reconnect.
+async fn rpc(client: &Client, method: &str, mut p: Value) -> Result<Value> {
+    p["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion":VERSION,
+        "io.modelcontextprotocol/clientCapabilities":{},
+        "io.modelcontextprotocol/clientInfo":{"name":"zakupki-cli","version":env!("CARGO_PKG_VERSION")}
+    });
+    let mut req = client
+        .post(format!("{LOCAL}/mcp"))
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", VERSION);
+    if let Some(name) = p["name"].as_str() {
+        req = req.header("Mcp-Name", name);
+    }
+    let req = authenticated(req)?;
+    let res = req
+        .header("Mcp-Method", method)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":p}))
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_connect() {
+                anyhow::anyhow!("Нет связи с приложением. Откройте Zakaz SPB на Mac")
+            } else {
+                e.into()
+            }
+        })?;
+    ensure!(
+        !res.headers().contains_key("Mcp-Session-Id"),
+        "Unexpected session"
+    );
+    let status = res.status();
+    let body = res.text().await?;
+    ensure!(status.is_success(), "{status} {body}");
+    let rpc: Value = serde_json::from_str(&body)?;
+    if let Some(err) = rpc.get("error") {
+        bail!("{err}")
+    }
+    Ok(rpc["result"].clone())
+}
+
 // A tiny local client for agents without an MCP connector. It exercises the same HTTP endpoint.
 async fn cli(client: Client, cmd: &str) -> Result<()> {
     if cmd == "health" {
@@ -402,15 +464,7 @@ async fn cli(client: Client, cmd: &str) -> Result<()> {
             .error_for_status()?;
         return Ok(());
     }
-    let mut p = json!({"_meta":{
-        "io.modelcontextprotocol/protocolVersion":VERSION,
-        "io.modelcontextprotocol/clientCapabilities":{},
-        "io.modelcontextprotocol/clientInfo":{"name":"zakupki-cli","version":env!("CARGO_PKG_VERSION")}
-    }});
-    let mut req = client
-        .post(format!("{LOCAL}/mcp"))
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", VERSION);
+    let mut p = json!({});
     let method = match cmd {
         "discover" => "server/discover",
         "list" => "tools/list",
@@ -428,31 +482,14 @@ async fn cli(client: Client, cmd: &str) -> Result<()> {
                 None => "{}".into(),
             };
             ensure!(input.len() <= 65536, "Слишком большой запрос");
-            req = req.header("Mcp-Name", &name);
             p["name"] = json!(name);
             p["arguments"] = serde_json::from_str(input.trim_start_matches('\u{feff}'))?;
             "tools/call"
         }
         _ => bail!("list | discover | call TOOL [JSON|-] | health"),
     };
-    let res = req
-        .header("Mcp-Method", method)
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":p}))
-        .send()
-        .await?;
-    ensure!(
-        !res.headers().contains_key("Mcp-Session-Id"),
-        "Unexpected session"
-    );
-    let status = res.status();
-    let body = res.text().await?;
-    ensure!(status.is_success(), "{status} {body}");
-    let rpc: Value = serde_json::from_str(&body)?;
-    if let Some(err) = rpc.get("error") {
-        bail!("{err}")
-    }
-    let result = &rpc["result"];
-    let value = result.get("structuredContent").unwrap_or(result);
+    let result = rpc(&client, method, p).await?;
+    let value = result.get("structuredContent").unwrap_or(&result);
     if result["isError"] == true {
         bail!("{value}")
     }
@@ -469,6 +506,19 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_secs(100))
         .build()?;
     if let Some(cmd) = env::args().nth(1) {
+        #[cfg(feature = "desktop")]
+        if cmd == "stdio" {
+            use rmcp::ServiceExt;
+            Gateway {
+                client,
+                via_mcp: true,
+            }
+            .serve(rmcp::transport::stdio_pipes())
+            .await?
+            .waiting()
+            .await?;
+            return Ok(());
+        }
         return cli(client, &cmd).await;
     }
     let config = StreamableHttpServerConfig::default()
@@ -477,17 +527,19 @@ async fn main() -> Result<()> {
         .with_max_request_body_bytes(65536)
         .with_allowed_hosts(["localhost", "127.0.0.1", "::1", "mcp"])
         .enforce_origin_validation();
-    let web =
-        board::router(Gateway(client.clone())).merge(workspace::router(Gateway(client.clone())));
+    let gateway = Gateway {
+        client,
+        via_mcp: false,
+    };
+    let web = board::router(gateway.clone()).merge(workspace::router(gateway.clone()));
     let mcp = StreamableHttpService::new(
-        move || Ok(Gateway(client.clone())),
+        move || Ok(gateway.clone()),
         NeverSessionManager::default().into(),
         config,
     );
-    let app = web
-        .route_service("/mcp", mcp)
-        .route("/health", get(|| async { "ok" }));
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8787").await?;
+    let api = runtime::internal(axum::Router::new().route_service("/mcp", mcp))?;
+    let app = web.merge(api).route("/health", get(|| async { "ok" }));
+    let listener = tokio::net::TcpListener::bind(runtime::WEB_BIND).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
