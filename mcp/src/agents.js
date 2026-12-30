@@ -125,20 +125,21 @@ function installAgents({call,dialog,body,open,msg}){
       }
     }catch(e){report(pane,e);}
   }
-  async function chats(task=null){
-    const pane=page(task?'Чаты по задаче №'+task:'Чаты');
+  async function chats(task=null,archived=false){
+    const pane=page((archived?'Архив чатов':'Чаты')+(task?' по задаче №'+task:''));
     const more=button('Показать ещё',()=>load(more.offset));
     const list=el('div',{class:'chat-list'});
-    pane.append(actions(button('Новый чат',()=>brief({task}),'btn primary'),button('Агенты',directory)),list,more);
+    pane.append(actions(button('Новый чат',()=>brief({task}),'btn primary'),
+      button(archived?'Активные чаты':'Архив чатов',()=>chats(task,!archived)),button('Агенты',directory)),list,more);
     async function load(offset=0){
       more.hidden=true;
       try{
-        const result=await invoke('list',{task,offset});
+        const result=await invoke('list',{task,offset,archived});
         if(!current(pane))return;
-        if(!result.items.length&&!offset)list.append(el('p',{},'Чатов пока нет. Начните с вопроса об условиях закупки или проверке договора.'));
+        if(!result.items.length&&!offset)list.append(el('p',{},archived?'Архив чатов пуст.':'Чатов пока нет. Начните с вопроса об условиях закупки или проверке договора.'));
         for(const row of result.items){
           const line=button('',()=>openConversation(row),'ghost session-link');
-          line.append(el('strong',{},row.subject),el('small',{},[row.agent,row.task?'Задача №'+row.task:'',ZakazLocale.fullTime(row.updated_at)].filter(Boolean).join(' · ')));
+          line.append(el('strong',{},row.subject),el('small',{},[row.agent,row.task?'Задача №'+row.task:'',ZakazLocale.fullTime(row.archived_at||row.updated_at)].filter(Boolean).join(' · ')));
           list.append(line);
         }
         more.hidden=result.next_offset==null;more.offset=result.next_offset;
@@ -188,17 +189,51 @@ function installAgents({call,dialog,body,open,msg}){
     const composer=chatComposer({input,invoke,openCodex:()=>navigate('open_codex',{thread}),submit,showError,visible,onChange:controls});
     const stage=el('div',{class:'chat-stage'},output,el('div',{class:'chat-dock'},progress,failure,composer.node));
     if(!inline)pane.append(el('p',{},[describe(session),session.task?'Задача №'+session.task:''].filter(Boolean).join(' · ')));
-    pane.append(older,stage);
+    const notice=el('span',{role:'status'});
+    const earlier=button('Предыдущий чат',()=>follow(session.previous),'ghost');
+    const next=button('Открыть продолжение',()=>follow(session.successor),'btn');
+    const archive=button('',archiveChat,'ghost chat-archive');
+    composerIcon(archive,'archive','Архивировать чат');
+    archive.append('Архивировать чат');
+    const historyTools=el('div',{class:'chat-history-tools'},older,earlier,notice,next,archive);
+    pane.append(historyTools,stage);
     if(!inline){
       if(access)pane.append(access.panel);
       pane.append(actions(compact,login,back?button('К исследованию',back):null,button('Все чаты',()=>chats())));
     }
     const seen=new Set();
-    let animated;
+    let animated,loaded=false;
+    async function follow(id){
+      if(!id||busy||composer.locked())return;
+      try{
+        const chat=await invoke('show',{thread:id,before:1});
+        if(visible())await openConversation({...chat,researchId:session.researchId},back);
+      }catch(e){showError(e);}
+    }
+    async function archiveChat(){
+      if(archive.disabled||archive.hidden||!visible())return;
+      busy=true;clearTimeout(timer);serial++;
+      controls();showError('');
+      try{
+        await invoke('archive_chat',{thread});
+        session.archived_at=true;
+      }catch(e){showError(e);}
+      finally{busy=false;controls();update();}
+    }
     function controls(){
-      composer.sync(running,busy,recipient,activeTurn);
-      compact.disabled=busy||running||composer.locked();
-      compact.hidden=running;
+      const archived=!!session.archived_at,continued=!!session.successor;
+      composer.node.hidden=continued;
+      if(access)access.panel.hidden=continued;
+      composer.sync(running,busy||!loaded||continued,recipient,activeTurn);
+      earlier.hidden=!session.previous;
+      next.hidden=!continued;
+      earlier.disabled=next.disabled=busy||composer.locked();
+      compact.disabled=archive.disabled=!loaded||busy||running||composer.locked();
+      archive.hidden=archived;
+      archive.title=running?'Дождитесь ответа или остановите агента':'Архивировать чат в Kanzo и Codex';
+      compact.hidden=running||archived;
+      notice.textContent=continued?'Чат в архиве':archived?'Чат в архиве. Следующее сообщение откроет новый чат с историей.':
+        session.partialHistory?'Агент получил часть переписки. Вся история доступна здесь.':'';
     }
     function author(name,working=false){
       return el('strong',{class:'chat-author'},brief.portrait(name,working?'working':'still'),name);
@@ -226,7 +261,7 @@ function installAgents({call,dialog,body,open,msg}){
       animated=current;
     }
     async function submit(op){
-      if(busy||composer.locked()||!visible())return;
+      if(!loaded||busy||session.successor||composer.locked()||!visible())return;
       if((op==='send'||op==='steer')&&!input.value.trim())return input.focus();
       busy=true;controls();
       showError('');
@@ -251,6 +286,10 @@ function installAgents({call,dialog,body,open,msg}){
           if(result.saved===false)showError('Агент получил уточнение, но сохранить его в истории не удалось.');
           if(op==='send'||op==='steer'||op==='compact'&&input.value.trim()==='/compact'){input.value='';if(inline)chatDrafts.delete(thread);}
           if(access&&op==='send')access.full.checked=false;
+          if(op==='send'&&result.thread&&result.thread!==thread&&visible()){
+            await openConversation({...session,thread:result.thread,previous:thread,archived_at:null,
+              successor:null,partialHistory:result.partialHistory},back);
+          }
         }
       }catch(e){showError(e);}
       finally{busy=false;controls();update();}
@@ -262,6 +301,9 @@ function installAgents({call,dialog,body,open,msg}){
       try{
         const result=await invoke('show',{thread,before:previous?oldest:null});
         if(!visible()||seq!==serial)return;
+        loaded=true;
+        session={...session,archived_at:result.archived_at,previous:result.previous,
+          successor:result.successor,partialHistory:result.partialHistory??session.partialHistory};
         const height=output.scrollHeight;
         const atEnd=height-output.scrollTop-output.clientHeight<48;
         const initial=oldest==null;
@@ -315,7 +357,7 @@ function installAgents({call,dialog,body,open,msg}){
       login.hidden=state.signedIn;
       access?.apply(state.models?.find(model=>model.id===session.model));
     }).catch(e=>report(pane,e));
-    compact.disabled=true;update();
+    controls();update();
     return update;
   }
   function installTaskChat(panel,recordFor) {
@@ -351,8 +393,9 @@ function installAgents({call,dialog,body,open,msg}){
         const record=recordFor(id);
         const matches=chats.filter(c=>c.task===id||record?.links?.some(link=>link.task===c.task)||
           record&&c.research?.id===record.id);
-        const chat=requested||matches.find(c=>c.phase==='working')||
-          matches.find(c=>c.thread===thread)||matches[0];
+        const active=matches.filter(c=>!c.archived_at);
+        const chat=requested||active.find(c=>c.phase==='working')||
+          active.find(c=>c.thread===thread)||active[0]||matches.find(c=>!c.successor)||matches[0];
         if(chat)mount(chat,record);
       }catch{}
       finally{if(version===selection)poll=setTimeout(()=>load(id,version),4000);}

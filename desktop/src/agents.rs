@@ -1,5 +1,6 @@
 //! The native window owns the Codex stdio transport. Only threads opened by
 //! this application can be resumed. The web gateway never accepts shell commands.
+mod archive;
 mod delegation;
 mod workflow;
 pub(crate) use workflow::followups;
@@ -474,6 +475,13 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
             .filter(|s| !s.is_empty() && s.len() <= 65536)
             .context("Напишите поручение длиной до 64 КБ")?
     };
+    let _guard = if new {
+        None
+    } else {
+        Some(archive::Guard::acquire(
+            data["thread"].as_str().context("Выберите чат")?,
+        )?)
+    };
     let existing = if new {
         Value::Null
     } else {
@@ -541,6 +549,15 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     } else {
         None
     };
+    let continuation = if !new && archive::archived(&mut server, &existing)? {
+        ensure!(
+            !compact,
+            "Архивный чат нельзя сжать. Отправьте сообщение для продолжения."
+        );
+        Some(archive::continuation(&existing, &data["researchId"])?)
+    } else {
+        None
+    };
     // Associate this adapter with the chat before the first tool call. Never
     // put the reference into messages, model options or saved agent settings.
     use std::io::Read;
@@ -549,7 +566,9 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     let writer = format!("{:032x}", u128::from_be_bytes(bytes));
     let id = open_thread(
         &mut server,
-        existing["thread"].as_str(),
+        existing["thread"]
+            .as_str()
+            .filter(|_| continuation.is_none()),
         model,
         full,
         &options,
@@ -589,8 +608,18 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     } else {
         text
     };
-    let saved = if new {
-        store(json!({"action":"start","thread":id,"writer":writer,"agent":data["agent"],"revision":data["revision"],"task":data["task"],"model":model,"options":model_options,"message":message})).map(|_|())
+    let saved = if new || continuation.is_some() {
+        let source = if new { data } else { &existing };
+        let revision = continuation
+            .as_ref()
+            .map_or(&source["revision"], |c| &c.revision);
+        store(json!({
+            "action":"start", "thread":id, "writer":writer, "agent":source["agent"],
+            "revision":revision, "task":source["task"], "model":model, "options":model_options,
+            "message":message, "previous":existing["thread"],
+            "partial_history":continuation.as_ref().is_some_and(|c| c.partial)
+        }))
+        .map(|_| ())
     } else if compact {
         log(&id, "event", message)
     } else {
@@ -618,7 +647,13 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     };
     let window = window.clone();
     let thread = id.clone();
-    let response = json!({"thread":id,"options":options});
+    let mut response = json!({"thread":id,"options":options});
+    let prompt = if let Some(history) = continuation {
+        response["partialHistory"] = json!(history.partial);
+        format!("{}{prompt}", history.preface)
+    } else {
+        prompt
+    };
     std::thread::spawn(move || {
         if let Err(error) = run(
             server, &thread, &prompt, compact, &options, requested, assignment,
@@ -646,7 +681,9 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
         .try_read()
         .map_err(|_| anyhow::anyhow!("Идёт очистка данных."))?;
     match op {
-        "voice_start" | "voice_poll" | "voice_finish" | "voice_cancel" => crate::voice::command(op, data),
+        "voice_start" | "voice_poll" | "voice_finish" | "voice_cancel" => {
+            crate::voice::command(op, data)
+        }
         "cleanup_preview" => crate::cleanup::preview(),
         "schedules" | "schedule_save" | "schedule_toggle" | "schedule_delete" => {
             crate::schedules::command(window, op, data)
@@ -671,13 +708,14 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
         }
         "status" => account::status(),
         "open_codex" => links::open_codex(&data),
+        "archive_chat" => archive::archive(&data),
         "reveal_file" => links::reveal_file(&data),
         "login" => {
             account::login(window)?;
             account::status()
         }
         "list" => store(
-            json!({"action":"list","task":data["task"],"offset":data["offset"].as_u64().unwrap_or(0)}),
+            json!({"action":"list","task":data["task"],"offset":data["offset"].as_u64().unwrap_or(0),"archived":data["archived"]==true}),
         ),
         "show" => history(
             data["thread"].as_str().context("Выберите чат")?,

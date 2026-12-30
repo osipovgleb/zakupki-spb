@@ -189,6 +189,11 @@ call_tool kanzo_task "$(jq -cn --argjson task "$task" '{task:$task}')" | jq -e '
 call_tool card_history '{"id":"123"}' | jq '.items[0] | del(.recorded_at) | .decision="Проверено"' |
   ZAKAZ_SPB_WRITER=0123456789abcdef0123456789abcdef call_tool card_save - | jq -e '.revision==3'
 test_chat '{"action":"finish","phase":"ready","thread":"smoke"}' >/dev/null
+test_chat '{"action":"start","thread":"chat-one","agent":"Снабжение","model":"test","revision":1,"message":"Первый"}' >/dev/null
+test_chat '{"action":"finish","phase":"ready","thread":"chat-one"}' >/dev/null
+test_chat '{"action":"archive","thread":"chat-one"}' >/dev/null
+test_chat '{"action":"start","thread":"chat-two","previous":"chat-one","agent":"Снабжение","model":"test","revision":1,"message":"Второй"}' >/dev/null
+test_chat '{"action":"finish","phase":"ready","thread":"chat-two"}' >/dev/null
 for op in chat schedule visit_summary visit_read; do
   [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/workspace/$op" -H "Origin: $url" -H 'Content-Type: application/json' -d '{}') == 404 ]]
 done
@@ -196,6 +201,8 @@ call_tool view_save '{"name":"В работе","query":"status:doing","revision"
 stop_app
 : > "$testhome/state"
 start_app
+test_chat '{"action":"get","thread":"chat-two"}' | jq -e '.previous=="chat-one" and ([.messages[].text]==["Первый","Второй"])'
+test_chat '{"action":"list","archived":true}' | jq -e '.items[0].successor=="chat-two"'
 curl -fsS "$url/contracts/file/$document" | cmp "$testhome/attachment" -
 call_tool roles | jq -e '.items[0].prompt=="Проверь сроки"'
 call_tool board_field_values '{"board":"research","records":["123"]}' | jq -e '.fields[0].visible==false and .entries["123"].values.reply=="2027-02-01"'

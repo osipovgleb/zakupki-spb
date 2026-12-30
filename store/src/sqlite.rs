@@ -174,7 +174,11 @@ impl Repository for Sqlite {
     }
     fn chats(&mut self, operation: super::chats::Operation) -> Result<Value> {
         use super::chats::Operation;
-        const COLUMNS: &str = "json_object('phase',phase,'thread',thread,'agent',agent,'revision',revision,'task',task,'model',model,'options',json(options),'subject',subject,'updated_at',updated_at)";
+        const COLUMNS: &str = "json_object('phase',phase,'thread',thread,'agent',agent,'revision',revision,'task',task,'model',model,'options',json(options),'subject',subject,'updated_at',updated_at,
+            'archived_at',(SELECT archived_at FROM archived_chats a WHERE a.thread=chats.thread),
+            'successor',(SELECT successor FROM archived_chats a WHERE a.thread=chats.thread),
+            'partialHistory',(SELECT partial_history FROM archived_chats a WHERE a.successor=chats.thread),
+            'previous',(SELECT thread FROM archived_chats a WHERE a.successor=chats.thread))";
         match operation {
             Operation::Overview => {
                 let items = read_many(
@@ -184,18 +188,29 @@ impl Repository for Sqlite {
                 )?;
                 Ok(json!({"items":items}))
             }
+            Operation::Archive { thread } => {
+                let n = self.0.execute(
+                    "INSERT INTO archived_chats(thread) SELECT thread FROM chats
+                     WHERE thread=?1 AND phase IS NOT 'working' ON CONFLICT(thread) DO NOTHING",
+                    [&thread],
+                )?;
+                ensure!(n == 1, super::bad("Чат недоступен, уже в архиве или агент ещё работает"));
+                Ok(json!({}))
+            }
             Operation::Finish { thread, phase } => {
-                let n=self.0.execute("UPDATE chats SET phase=?2, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",params![thread,phase])?;
+                let n=self.0.execute("UPDATE chats SET phase=?2, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1 AND thread NOT IN (SELECT thread FROM archived_chats)",params![thread,phase])?;
                 ensure!(n == 1, super::bad("Чат не найден"));
                 Ok(json!({}))
             }
-            Operation::List { task, offset } => {
+            Operation::List { task, offset, archived } => {
                 let items = read_many(
                     &self.0,
                     &format!(
-                        "SELECT {COLUMNS} FROM chats WHERE ?1 IS NULL OR task=?1 ORDER BY updated_at DESC,rowid DESC LIMIT 101 OFFSET ?2"
+                        "SELECT {COLUMNS} FROM chats WHERE (?1 IS NULL OR task=?1)
+                         AND (thread IN (SELECT thread FROM archived_chats))=?3
+                         ORDER BY updated_at DESC,rowid DESC LIMIT 101 OFFSET ?2"
                     ),
-                    params![task, offset],
+                    params![task, offset, archived],
                 )?;
                 Ok(page(items, offset))
             }
@@ -207,8 +222,11 @@ impl Repository for Sqlite {
                 )?
                 .pop()
                 .ok_or_else(|| super::bad("Чат не найден"))?;
-                let mut rows=read_many(&self.0,"SELECT json_object('seq',seq,'role',role,'text',message,'created_at',created_at,'speaker',agent)
-                    FROM chat_messages LEFT JOIN chat_speakers USING(seq) WHERE thread=?1 AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT 51",params![thread,before])?;
+                let mut rows=read_many(&self.0,"WITH RECURSIVE history(thread) AS (
+                        SELECT ?1 UNION SELECT a.thread FROM archived_chats a JOIN history h ON a.successor=h.thread
+                    ) SELECT json_object('seq',seq,'thread',thread,'role',role,'text',message,'created_at',created_at,'speaker',agent)
+                    FROM chat_messages LEFT JOIN chat_speakers USING(seq) WHERE thread IN history
+                    AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT 51",params![thread,before])?;
                 chat["more"] = json!(rows.len() > 50);
                 rows.truncate(50);
                 rows.reverse();
@@ -217,6 +235,8 @@ impl Repository for Sqlite {
             }
             Operation::Start {
                 thread,
+                previous,
+                partial_history,
                 writer,
                 agent,
                 revision,
@@ -231,6 +251,14 @@ impl Repository for Sqlite {
                 let subject: String = message.chars().take(120).collect();
                 let inserted=tx.execute("INSERT INTO chats(thread,agent,revision,task,model,subject,options,phase) VALUES (?1,?2,?3,?4,?5,?6,?7,'working') ON CONFLICT DO NOTHING",params![thread,agent,revision,task,model,subject,serde_json::to_string(&options)?])?;
                 ensure!(inserted == 1, Fault::Conflict);
+                if let Some(source) = previous {
+                    let linked = tx.execute(
+                        "UPDATE archived_chats SET successor=?1,partial_history=?5 WHERE thread=?2 AND successor IS NULL
+                         AND EXISTS(SELECT 1 FROM chats WHERE thread=?2 AND agent=?3 AND task IS ?4)",
+                        params![thread, source, agent, task, partial_history],
+                    )?;
+                    ensure!(linked == 1, Fault::Conflict);
+                }
                 if let Some(writer) = writer {
                     tx.execute(
                         "INSERT INTO chat_writers VALUES(?1,?2)",
@@ -254,7 +282,7 @@ impl Repository for Sqlite {
                 let tx = self
                     .0
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let count=tx.execute("UPDATE chats SET phase=CASE WHEN ?2='user' THEN 'working' ELSE phase END, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1",params![thread,role])?;
+                let count=tx.execute("UPDATE chats SET phase=CASE WHEN ?2='user' THEN 'working' ELSE phase END, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE thread=?1 AND thread NOT IN (SELECT thread FROM archived_chats)",params![thread,role])?;
                 ensure!(count == 1, super::bad("Чат не найден"));
                 if let Some(writer) = writer {
                     tx.execute(

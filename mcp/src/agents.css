@@ -90,6 +90,15 @@
 .tender-notes .history-entry small{grid-column:1}
 .task-agent-chat{display:flex;flex:1;flex-direction:column;min-height:0;padding:0 20px}
 .task-agent-chat>div,.task-agent-chat .chat-stage{display:flex;flex-direction:column;flex:1;min-height:0}
+.chat-history-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:12px;margin-bottom:6px}
+.chat-history-tools>span{flex:1;min-width:0}
+.chat-history-tools>span:not(:empty){min-width:min(190px,100%)}
+.chat-history-tools button{font-size:inherit;padding:5px 9px;border-radius:10px}
+.chat-history-tools .ghost{color:inherit;display:inline-flex;align-items:center;gap:6px}
+.chat-history-tools .ghost:hover:not(:disabled){color:var(--fg);background:var(--field)}
+.chat-history-tools .chat-archive svg{width:15px;height:15px}
+.chat-history-tools [hidden],.chat-dock .chat-bubble[hidden]{display:none!important}
+.chat-stage:has(.chat-bubble[hidden]) .agent-reply{mask-image:none;-webkit-mask-image:none;padding-bottom:12px}
 .chat-stage{position:relative;isolation:isolate;--dock-space:92px}
 .chat-stage:has(.chat-dock>[role=status]:not(:empty)){--dock-space:126px}
 .chat-stage:has(.chat-error:not(:empty)){--dock-space:176px}

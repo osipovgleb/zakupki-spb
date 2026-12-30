@@ -10,8 +10,9 @@ function researchCrew(r,chats){
   const ids=new Set(r.links.map(l=>l.task));
   const matches=(chats||[]).filter(c=>ids.has(c.task)||
     (c.phase==='working'&&c.research&&teamKey(c.research)===teamKey(r)));
-  const running=matches.filter(c=>c.phase==='working');
-  return running.length?running:matches.slice(0,1);
+  const current=matches.filter(c=>!c.archived_at);
+  const running=current.filter(c=>c.phase==='working');
+  return running.length?running:current.length?current.slice(0,1):matches.filter(c=>!c.successor).slice(0,1);
 }
 function matchingNotes(r,notes){
   const parts=text=>(text.toLowerCase().replaceAll('ё','е').match(/[a-zа-я0-9]{4,}/g)||[])
@@ -544,6 +545,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     if(!brief.chats||!chats)return 'Статус агента недоступен';
     const lead=researchCrew(r,chats)[0];
     if(!lead)return 'Агент не назначен';
+    if(lead.archived_at)return lead.agent+' · чат в архиве';
     if(lead.phase==='working')return (lead.delegate||lead.agent)+' · работает';
     const status={question:'ждёт ответа',error:'ошибка',ready:'ответ готов'};
     return lead.agent+' · '+(status[lead.phase]||'остановлен');
@@ -556,7 +558,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     const helpers=team.reduce((n,c)=>n+(c.helpers||0),0);
     const names=[...new Set(team.map(c=>c.delegate||c.agent))];
     const title=names.join(', ')+(helpers?' · субагентов за запрос '+helpers:'');
-    const text=running?(lead.progress||'В работе'):r.comment?'Комментарий получен':
+    const text=lead.archived_at?'Открыть архивный чат':running?(lead.progress||'В работе'):r.comment?'Комментарий получен':
       lead.phase==='error'?'Открыть ошибку':lead.phase==='question'?'Нужен ответ':
       'Ответ готов · открыть чат';
     const crew=button('',e=>{
@@ -571,13 +573,15 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     return crew;
   }
   async function directory(agents,token){
+    const grid=el('section',{class:'agent-grid','aria-label':'Агенты'});
+    const history=brief.chats?row(button('Чаты',()=>brief.chats()),
+      button('Архив чатов',()=>brief.chats(null,true))):null;
+    host.replaceChildren(el('div',{class:'team-scroll agent-list'},history,grid));
     if(!agents.length){
-      host.replaceChildren(el('div',{class:'empty'},el('h1',{},'Пока нет агентов'),
+      grid.append(el('div',{class:'empty'},el('h1',{},'Пока нет агентов'),
         primary('Создать агента',()=>brief.edit())));
       return;
     }
-    const grid=el('section',{class:'agent-grid','aria-label':'Агенты'});
-    host.replaceChildren(el('div',{class:'team-scroll agent-list'},grid));
     const outputs=new Map();
     let selecting=false;
     function paintStar(a,star){
@@ -623,7 +627,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
         const records=board.items;
         const index=researchIndex(records);
         for(const [name,{light,work}] of outputs){
-          const own=(chats||[]).filter(c=>c.agent===name);
+          const own=(chats||[]).filter(c=>c.agent===name&&!c.archived_at);
           const jobs=own.filter(c=>c.phase==='working'||c.phase==='question');
           const busy=jobs.filter(c=>c.phase==='working').length;
           light.textContent=busy?'В работе · '+busy:jobs.length?'Ждёт ответа':'Свободен';

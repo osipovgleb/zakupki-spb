@@ -15,6 +15,7 @@ mod agents;
 mod authors;
 mod board_fields;
 mod cards;
+mod chats;
 mod documents;
 mod notes;
 mod research;

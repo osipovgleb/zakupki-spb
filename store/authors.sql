@@ -13,6 +13,16 @@ CREATE TABLE IF NOT EXISTS research_authors (
     FOREIGN KEY(profile,purchase,revision) REFERENCES research ON DELETE CASCADE
 );
 
+-- Chat history is independent of the tender archive. A continuation links to
+-- its predecessor without copying, rewriting or re-attributing any messages.
+CREATE TABLE IF NOT EXISTS archived_chats (
+    thread TEXT PRIMARY KEY REFERENCES chats(thread) ON DELETE CASCADE,
+    archived_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    successor TEXT UNIQUE REFERENCES chats(thread) ON DELETE SET NULL,
+    partial_history INTEGER NOT NULL DEFAULT 0,
+    CHECK (successor IS NULL OR successor != thread)
+);
+
 -- A specialist speaks in the lead's existing conversation.
 CREATE TABLE IF NOT EXISTS chat_speakers (
     seq INTEGER PRIMARY KEY REFERENCES chat_messages(seq) ON DELETE CASCADE,

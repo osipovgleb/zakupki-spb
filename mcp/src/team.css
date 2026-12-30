@@ -50,6 +50,7 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 #entities #new-agent:is(:hover,:focus-visible){color:var(--text)}
 @media(min-width:701px){.rail #agents-nav{flex-direction:column}}
 .agent-list{padding-top:20px}
+.agent-list>.team-line{margin-bottom:16px}
 #team-page .empty h1{margin:0 0 16px}
 .agent-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(286px,100%),1fr));gap:12px}
 .card.team-agent{display:flex;flex-direction:column;gap:10px;min-width:0;cursor:default}
