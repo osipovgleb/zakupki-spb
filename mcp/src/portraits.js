@@ -30,6 +30,7 @@ function agentPortraits({open,body,dialog,msg}){
       await paint(canvas,{...config},yaw,focus);
     }catch{
       // A plain avatar also works when the webview has disabled WebGL.
+      canvas.classList.add('mascot-fallback');
       const ctx=canvas.getContext('2d');
       if(!ctx)return;
       ctx.setTransform(canvas.width/100,0,0,canvas.height/100,0,0);
@@ -43,11 +44,12 @@ function agentPortraits({open,body,dialog,msg}){
       if(dialog.open&&body.contains(canvas))msg('Для просмотра 3D нужен WebGL 2. Сейчас виден только цвет.');
     }
   }
-  function portrait(name,large=false){
-    const size=large?300:72;
-    const node=el('canvas',{width:size,height:size,class:large?'agent-model':'agent-face','aria-hidden':true,'data-mascot':name});
+  function portrait(name,pose='still'){
+    const large=pose==='stage',size=large?300:72;
+    const node=el('canvas',{width:size,height:size,class:large?'agent-model':'agent-face',
+      'aria-hidden':true,'data-mascot':name,'data-pose':pose});
     const config=settings(name);
-    if(large)draw(node,config);
+    if(pose!=='still')draw(node,config);
     else{
       const key=JSON.stringify(config);
       if(!stills.has(key)){
@@ -62,7 +64,7 @@ function agentPortraits({open,body,dialog,msg}){
   function stage(name){
     const label='Изменить маскота · '+name;
     return el('button',{type:'button',class:'agent-stage mascot-edit',title:label,'aria-label':label,onclick:()=>edit(name)},
-      portrait(name,true),el('span',{},icon('rename')));
+      portrait(name,'stage'),el('span',{},icon('rename')));
   }
   function edit(name){
     let draft=settings(name),yaw=-0.24;
@@ -144,7 +146,7 @@ function agentPortraits({open,body,dialog,msg}){
       try{localStorage.setItem(storageKey(name),JSON.stringify(draft));}
       catch{msg('Не удалось сохранить маскота. Разрешите локальное хранение данных.');return;}
       for(const canvas of document.querySelectorAll('canvas[data-mascot]')){
-        if(canvas.dataset.mascot===name)canvas.replaceWith(portrait(name,canvas.classList.contains('agent-model')));
+        if(canvas.dataset.mascot===name)canvas.replaceWith(portrait(name,canvas.dataset.pose));
       }
       dialog.close();
     }

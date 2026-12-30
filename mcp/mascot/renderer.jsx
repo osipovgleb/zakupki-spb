@@ -7,8 +7,8 @@ import { MascotModel } from 'mascotkit/MascotModel';
 extend({ CapsuleGeometry, ConeGeometry, CylinderGeometry, DirectionalLight,
   ExtrudeGeometry, Group, HemisphereLight, Mesh, SphereGeometry, TorusGeometry });
 
-// All models share one offscreen WebGL context. Only directory cards and the
-// editor stay in the scene. Board avatars and form controls take one snapshot.
+// All models share one offscreen WebGL context. Idle board avatars and
+// form controls take one snapshot. Working agents stay in the scene.
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const views = new Map();
 let renderer, nextId = 0, scheduled = false;
@@ -28,6 +28,7 @@ function Figure({ view, motion }) {
   const model = useRef();
   const base = new Color(color);
   const light = base.r * 0.21 + base.g * 0.72 + base.b * 0.07;
+  const working = canvas.dataset.pose === 'working';
   const eyes = view.focus === 'mood';
   const offset = { drop: -0.22, ghost: 0.15 }[species] || 0;
   // Positive priority draws one isolated character after MascotKit updates its meshes.
@@ -46,8 +47,11 @@ function Figure({ view, motion }) {
     const t = clock.elapsedTime + phase;
     const moving = live && motion;
     const figure = model.current;
-    figure.position.y = offset + (moving ? 0.07 * Math.sin(t * 2.1) : 0);
-    figure.rotation.set(0.12, view.yaw + (moving ? 0.21 * Math.sin(t * 1.12) : 0),
+    // The small board portrait needs a more visible nod and turn.
+    const nod = working && moving ? Math.sin(t * 3.4) : 0;
+    figure.position.y = offset + (moving ? 0.07 * Math.sin(t * 2.1) + 0.095 * nod : 0);
+    figure.rotation.set(0.12 - 0.09 * nod,
+      view.yaw + (moving ? (working ? 0.35 : 0.21) * Math.sin(t * (working ? 1.8 : 1.12)) : 0),
       moving ? 0.065 * Math.sin(t * 1.5) : 0);
     figure.visible = true;
     gl.render(scene, camera);
@@ -114,8 +118,12 @@ export async function paint(canvas, config, yaw, focus) {
     if (reduced.matches) refresh();
     return;
   }
-  const live = canvas.width > 96;
-  const view = { canvas, config, yaw, focus, live, id: ++nextId, phase: nextId * 2.23 };
+  const working = canvas.dataset.pose === 'working';
+  const live = working || canvas.width > 96;
+  // Kanzo replaces cards on progress updates. Keep the pose continuous.
+  const id = ++nextId;
+  const phase = working ? canvas.dataset.mascot.codePointAt(0) * 0.37 : id * 2.23;
+  const view = { canvas, config, yaw, focus, live, id, phase };
   const snapshot = live ? null : new Promise(resolve => { view.done = resolve; });
   views.set(canvas, view);
   refresh();

@@ -6,8 +6,8 @@ const vm=require('node:vm');
 const view=vm.createContext({});
 vm.runInContext(readFileSync(resolve(__dirname,'../src/work.js'),'utf8'),view);
 
-const a={id:'42',phase:'pricing',links:[{project:'pens',task:8},{project:'zakupki',task:3}]};
-const b={id:'44',phase:'ready',links:[{project:'zakupki',task:4}]};
+const a={id:'42',in_research:true,phase:'pricing',links:[{project:'pens',task:8},{project:'zakupki',task:3}]};
+const b={id:'44',in_research:true,phase:'ready',links:[{project:'zakupki',task:4}]};
 const tasks=Object.freeze([
   {id:8,status:'doing'}, {id:4,status:'done'}, {id:9,status:'todo'},
   {id:3,status:'review',tags:['office'],comments:2,priority:1}
@@ -31,6 +31,24 @@ test('refresh picks up a new task link and research phase without changing Kanzo
   assert.deepEqual(view.researchTasks(tasks,index,'checking'),[tasks[2]]);
   assert.equal(tasks[2].status,'todo');
   assert.equal(index.byTask.has(3),false);
+});
+
+test('archiving hides the research card and restoring returns the same task',()=>{
+  const archived={...a,archived:true,in_research:false};
+  const index=view.researchIndex([archived,b]);
+  assert.deepEqual(view.researchTasks(tasks,index),[tasks[1]]);
+  assert.equal(index.byTask.get(3),archived);
+  const restored=view.researchIndex([{...archived,archived:false,in_research:true},b]);
+  assert.deepEqual(view.researchTasks(tasks,restored),[tasks[1],tasks[3]]);
+});
+
+test('decisions remove the original task from research but leave its journal accessible',()=>{
+  for(const stage of ['planned','bid','submitted','won','executing','completed','skipped','lost']){
+    const record={...a,purchase_stage:stage,in_research:false};
+    const index=view.researchIndex([record,b]);
+    assert.deepEqual(view.researchTasks(tasks,index),[tasks[1]]);
+    assert.equal(index.byTask.get(3),record);
+  }
 });
 
 test('dropping a feed row saves it first, adding it to a custom board does not launch research',async()=>{
@@ -120,4 +138,15 @@ test('feed identifies the shared task and journal by public procedure',()=>{
   assert.equal(entry.record,record);
   assert.equal(entry.task,3);
   assert.equal(view.feedCardIndex([], [collision]).has('estore:42'),false);
+});
+
+test('a transfer removes the row from research but keeps the drawer, journal and task',async()=>{
+  const moved={...a,destination:'pens',in_research:false};
+  const index=view.researchIndex([moved,b]);
+  assert.equal(index.byTask.get(3),moved);
+  assert.deepEqual(view.researchTasks(tasks,index),[tasks[1]]);
+  const calls=[];
+  await view.placePurchase(async(op,input)=>calls.push([op,JSON.parse(JSON.stringify(input))]),
+    {id:'42',moveFromResearch:true},{project:'pens'});
+  assert.deepEqual(calls,[['project_link',{id:'42',project:'pens',move_from_research:true}]]);
 });

@@ -59,12 +59,12 @@
   }
   const actions = node('div','');
   actions.id = 'task-tools';
-  actions.innerHTML = '<button class="btn primary" id="invoke-agent">Поручить агенту</button><button class="btn" id="edit-purchase" hidden>Решение и результат</button>';
+  actions.innerHTML = '<button class="btn primary" id="invoke-agent">Поручить агенту</button><button class="btn" id="edit-purchase" hidden>Изменить закупку</button>';
   byId('p-title').after(actions);
   const documents = node('section','');
   documents.id = 'task-documents'; documents.className = 'section';
   documents.hidden = true;
-  documents.innerHTML = '<h3>Договоры и документы <span class="count" id="task-documents-count"></span></h3><p id="task-documents-note"></p><ul id="task-documents-list" class="document-list"></ul><div class="entity-line"><button class="btn" id="task-document-add">Добавить документ</button><button class="ghost" id="task-documents-all" hidden>Все документы</button></div>';
+  documents.innerHTML = '<h3>Договоры и документы <span class="count" id="task-documents-count"></span></h3><ul id="task-documents-list" class="document-list"></ul><div class="entity-line"><button class="btn" id="task-document-add">Добавить документ</button><button class="ghost" id="task-documents-all" hidden>Все документы</button></div>';
   byId('p-comments').closest('.section').before(documents);
   const dialog = node('dialog','');
   dialog.id = 'purchase-dialog';
@@ -112,9 +112,8 @@
       all.hidden=context.documents_next_offset==null;
       globalThis.ZakazDocuments.renderList(byId('task-documents-list'),items);
       byId('task-documents-count').textContent = items.length ? `(${items.length}${context.documents_next_offset == null ? '' : '+'})` : '';
-      byId('task-documents-note').textContent = items.length ? '' : 'Документов пока нет.';
       const target=documentTarget;
-      all.onclick=()=>catalog.files(target);
+      all.onclick=()=>catalog.files({...target,isTender:panel.classList.contains('has-study-tabs')});
       byId('task-document-add').onclick=()=>catalog.addDocument(target);
     }
   }
@@ -122,7 +121,7 @@
   new MutationObserver(()=>updateLink().catch(e=>toast(e.message))).observe(panel,{attributes:true,attributeFilter:['aria-hidden']});
   const tools={call,dialog,body,open,msg,catalog,filePicker,boardFields};
   const brief=installAgents(tools);
-  installRadar({...tools,brief,initial});
-  byId('invoke-agent').onclick=()=>{if(state.task)brief({task:state.task});};
+  const radar=installRadar({...tools,brief,initial});
+  byId('invoke-agent').onclick=()=>{if(state.task)radar.assign(state.task);};
   updateLink().catch(e=>toast(e.message));
 })();

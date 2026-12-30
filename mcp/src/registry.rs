@@ -30,6 +30,10 @@ async fn check(g: &Gateway, op: &str, args: &Value) -> Result<()> {
 
 pub async fn refresh(g: &Gateway, args: Value) -> Result<Value> {
     let before = cached(g, args.clone()).await?;
+    ensure!(
+        before["excluded"] != true,
+        "Сначала верните тендер из архива"
+    );
     check(g, "detail", &args).await?;
     let warning = check(g, "offers", &args).await.err();
     let mut after = cached(g, args).await?;

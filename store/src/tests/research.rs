@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn archived_tender_marks_its_research_and_restores_it_without_losing_the_journal() {
+    let mut db = db();
+    let mut item = card();
+    item["url"] = json!("http://estore.gz-spb.ru/electronicshop/procedure/form/view/987/");
+    handle(&mut db, "card_save", item).unwrap();
+    let key = json!({"profile":"office","id":"123"});
+    handle(&mut db, "research_enqueue", key.clone()).unwrap();
+    handle(
+        &mut db,
+        "feed_replace",
+        json!({"total":1,"rows":[{"id":"987"}]}),
+    )
+    .unwrap();
+    let before = handle(&mut db, "research_get", key.clone()).unwrap();
+    assert_eq!(before["archived"], false);
+    handle(&mut db, "feed_exclude", json!({"id":"987","excluded":true})).unwrap();
+    let archived = handle(&mut db, "research_get", key.clone()).unwrap();
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["history"], before["history"]);
+    assert_eq!(
+        handle(&mut db, "research_board", json!({})).unwrap()["items"][0]["archived"],
+        true
+    );
+    handle(
+        &mut db,
+        "feed_exclude",
+        json!({"id":"987","excluded":false}),
+    )
+    .unwrap();
+    let restored = handle(&mut db, "research_get", key).unwrap();
+    assert_eq!(restored["archived"], false);
+    assert_eq!(restored["history"], before["history"]);
+}
+
+#[test]
 fn snapshots_skip_unchanged_results_and_private_terms() {
     let mut db = db();
     for n in [1, 1, 2, 1] {
@@ -127,7 +162,20 @@ fn research_replies_resume_once_and_preserve_the_estimate() {
     )
     .unwrap();
     let key = json!({"profile":"office","id":"123"});
-    handle(&mut db, "research_enqueue", key.clone()).unwrap();
+    assert_eq!(
+        handle(&mut db, "research_enqueue", key.clone()).unwrap()["created"],
+        true
+    );
+    assert_eq!(
+        handle(&mut db, "research_enqueue", key.clone()).unwrap()["created"],
+        false
+    );
+    assert!(
+        handle(&mut db, "research_get", key.clone())
+            .unwrap()
+            .get("created")
+            .is_none()
+    );
     let note = handle(
         &mut db,
         "note_save",
@@ -163,4 +211,146 @@ fn research_replies_resume_once_and_preserve_the_estimate() {
         handle(&mut db, "card_history", key).unwrap()["items"][0]["stage"],
         "review"
     );
+}
+
+#[test]
+fn taking_a_tender_keeps_one_identity_and_snapshot_across_boards() {
+    let mut db = db();
+    let row = json!({"id":"730012","number":"12345678","title":"Комплект для школы","customer":"Школа",
+        "detail_url":"https://estore.gz-spb.ru/electronicshop/procedure/form/view/730012/","offer_count":1});
+    handle(&mut db, "feed_replace", json!({"total":1,"rows":[row]})).unwrap();
+    let key = json!({"id":"730012","profile":"office"});
+    assert!(handle(&mut db, "card_history", key.clone()).is_err());
+    for _ in 0..2 {
+        let item = handle(&mut db, "feed_take", key.clone()).unwrap();
+        assert_eq!(item["id"], "730012");
+        assert_eq!(item["customer"], "Школа");
+    }
+    handle(
+        &mut db,
+        "link",
+        json!({"id":"730012","profile":"office","task":21}),
+    )
+    .unwrap();
+    handle(&mut db, "research_enqueue", key.clone()).unwrap();
+    let board = handle(
+        &mut db,
+        "workspace_search",
+        json!({"kind":"purchases","query":"школы","on_purchases_board":true}),
+    )
+    .unwrap();
+    assert!(!board.to_string().contains("730012"));
+    let before = handle(&mut db, "research_get", key.clone()).unwrap();
+    assert_eq!(before["links"].as_array().unwrap().len(), 1);
+    assert_eq!(before["tender"], row);
+    assert!(before["destination"].is_null());
+    handle(
+        &mut db,
+        "purchase_board_add",
+        json!({"id":"730012","profile":"office","project":"pens","move_from_research":true}),
+    )
+    .unwrap();
+    handle(&mut db, "feed_replace", json!({"total":0,"rows":[]})).unwrap();
+    let research = handle(&mut db, "research_get", key.clone()).unwrap();
+    assert_eq!(research["links"].as_array().unwrap().len(), 2);
+    assert!(
+        research["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|link| link["task"] == 21)
+    );
+    let context = handle(&mut db, "task_context", json!({"task":21})).unwrap();
+    assert_eq!(context["tender"], row);
+    assert_eq!(context["card"]["id"], research["id"]);
+    assert_eq!(research["destination"], "pens");
+    assert_eq!(
+        handle(&mut db, "purchase_groups", key.clone()).unwrap()["items"][0]["in_research"],
+        0
+    );
+    assert!(
+        handle(
+            &mut db,
+            "purchase_board_add",
+            json!({"id":"730012","profile":"office","project":"other","move_from_research":true})
+        )
+        .is_err()
+    );
+    let returned = handle(&mut db, "research_enqueue", key.clone()).unwrap();
+    assert_eq!(returned["created"], false);
+    assert!(returned["destination"].is_null());
+    assert_eq!(returned["links"].as_array().unwrap().len(), 1);
+    assert_eq!(returned["links"][0]["task"], 21);
+    assert_eq!(returned["revision"], research["revision"]);
+    assert_eq!(
+        handle(&mut db, "purchase_groups", key.clone()).unwrap()["items"][0]["in_research"],
+        1
+    );
+    assert_eq!(
+        handle(&mut db, "card_history", key).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn taking_a_known_procedure_reuses_the_existing_local_key() {
+    let mut db = db();
+    let mut item = card();
+    item["url"] = json!("https://estore.gz-spb.ru/electronicshop/procedure/form/view/77/");
+    handle(&mut db, "card_save", item).unwrap();
+    handle(
+        &mut db,
+        "feed_replace",
+        json!({"total":1,"rows":[{"id":"77","number":"1234","title":"Столы"}]}),
+    )
+    .unwrap();
+    let saved = handle(&mut db, "feed_take", json!({"profile":"office","id":"77"})).unwrap();
+    assert_eq!(saved["id"], "123");
+    assert!(
+        handle(
+            &mut db,
+            "card_history",
+            json!({"profile":"office","id":"77"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn research_membership_tracks_the_purchase_even_when_the_journal_is_unchanged() {
+    for stage in [
+        "inbox",
+        "review",
+        "planned",
+        "bid",
+        "submitted",
+        "won",
+        "executing",
+        "completed",
+        "skipped",
+        "lost",
+    ] {
+        let mut db = db();
+        let mut item = card();
+        item["stage"] = json!(stage);
+        if stage == "completed" {
+            item["result"] = json!({"summary":"Доставка принята"});
+        }
+        handle(&mut db, "card_save", item).unwrap();
+        let key = json!({"profile":"office","id":"123"});
+        handle(&mut db, "research_enqueue", key.clone()).unwrap();
+        let expected = matches!(stage, "inbox" | "review");
+        let research = handle(&mut db, "research_board", key.clone()).unwrap();
+        let groups = handle(&mut db, "purchase_groups", key).unwrap();
+        assert_eq!(research["items"][0]["purchase_stage"], stage);
+        assert_eq!(research["items"][0]["in_research"], expected, "{stage}");
+        assert_eq!(
+            groups["items"][0]["in_research"],
+            i32::from(expected),
+            "{stage}"
+        );
+    }
 }

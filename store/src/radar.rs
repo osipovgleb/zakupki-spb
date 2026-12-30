@@ -9,6 +9,27 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     match op {
+        "feed_exclude" => {
+            let id = v["id"].as_str().ok_or_else(|| bad("Нет номера тендера"))?;
+            let excluded = v["excluded"]
+                .as_bool()
+                .ok_or_else(|| bad("Укажите действие с архивом"))?;
+            if excluded {
+                let changed = db.execute(
+                    "INSERT OR IGNORE INTO feed_exclusions(purchase,body)
+                     SELECT ?1,f.value FROM feed,json_each(feed.payload,'$.rows') f
+                     WHERE json_extract(f.value,'$.id')=?1",
+                    [id],
+                )?;
+                ensure!(
+                    changed == 1,
+                    bad("Тендер уже исключён или покинул ленту. Обновите список.")
+                );
+            } else {
+                db.execute("DELETE FROM feed_exclusions WHERE purchase=?1", [id])?;
+            }
+            return Ok(json!({"excluded":excluded}));
+        }
         "feed_preview" => {
             // Speed up first use only. Never replace a complete result with one page.
             db.execute(
@@ -49,7 +70,7 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     }
     let mut status: Value = serde_json::from_str(&db.query_row(
         "SELECT json_object(
-        'minutes',minutes,'revision',revision,
+        'minutes',minutes,'revision',revision,'excluded_count',(SELECT count(*) FROM feed_exclusions),
         'attempted',attempted,'refreshed',refreshed,'warning',warning,
         'due',minutes>0 AND (attempted=0 OR attempted+minutes*60<=?1)) FROM feed",
         [now],
@@ -61,6 +82,19 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
             Some(p) => serde_json::from_str(&p)?,
             None => Value::Null,
         };
+        let archived = super::sqlite::read_many(
+            db,
+            "SELECT body FROM feed_exclusions ORDER BY rowid DESC",
+            [],
+        )?;
+        if !archived.is_empty()
+            && let Some(rows) = status["data"].get_mut("rows").and_then(Value::as_array_mut)
+        {
+            let ids: std::collections::HashSet<_> =
+                archived.iter().filter_map(|v| v["id"].as_str()).collect();
+            rows.retain(|v| !v["id"].as_str().is_some_and(|id| ids.contains(id)));
+        }
+        status["excluded"] = Value::Array(archived);
     }
     Ok(status)
 }
@@ -87,7 +121,11 @@ fn forecast(e: &Estimate) -> Result<Option<Value>> {
 const LATEST:&str="SELECT r.body,r.recorded_at,
     json_extract(c.body,'$.title'),json_extract(c.body,'$.url'),
     (SELECT json_group_array(json_object('project',l.project,'task',l.task,'profile',l.profile,'id',l.purchase))
-     FROM purchase_locations l WHERE l.source_key=i.source_key), i.source_key
+     FROM purchase_locations l WHERE l.source_key=i.source_key), i.source_key,
+    c.revision, length(trim(coalesce(json_extract(c.body,'$.decision'),'')))>0,
+    (SELECT count(*) FROM research_links x WHERE x.profile=r.profile AND x.purchase=r.purchase),
+    (SELECT t.project FROM research_transfers t WHERE t.source_key=i.source_key),
+    EXISTS(SELECT 1 FROM feed_exclusions e WHERE i.source_key='estore:' || e.purchase), c.stage
     FROM research r
     JOIN purchase_identities i ON i.profile=r.profile AND i.purchase=r.purchase
     JOIN cards c ON c.profile=r.profile AND c.purchase=r.purchase AND c.revision=(
@@ -107,6 +145,24 @@ fn latest(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<Ve
         }
         item["links"] = serde_json::from_str(row.get_ref(4)?.as_str()?)?;
         item["source_key"] = json!(row.get::<_, String>(5)?);
+        item["archived"] = json!(row.get::<_, bool>(10)?);
+        if let Some(project) = row.get::<_, Option<String>>(9)? {
+            item["destination"] = json!(project);
+        }
+        // The board compares the journal with the independently stored purchase.
+        // Keep this summary out of journal revisions and the agent's write payload.
+        if id.is_none() {
+            let stage: String = row.get(11)?;
+            item["in_research"] = json!(
+                super::purchases::research_stage(&stage)
+                    && item["archived"] != true
+                    && item["destination"].is_null()
+            );
+            item["purchase_stage"] = json!(stage);
+            item["purchase_revision"] = json!(row.get::<_, i64>(6)?);
+            item["has_decision"] = json!(row.get::<_, bool>(7)?);
+            item["related_count"] = json!(row.get::<_, i64>(8)?);
+        }
         if !item["estimate"].is_null() {
             item["forecast"] = json!(forecast(&serde_json::from_value(
                 item["estimate"].clone()
@@ -141,6 +197,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             history.push(entry);
         }
         item["history"] = json!(history);
+        item["tender"] = json!(super::tenders::get(&tx, profile, id)?);
         item["related_purchases"] = json!(super::sqlite::read_many(&tx,
             "SELECT c.body, c.recorded_at FROM research_links r JOIN cards c
              ON c.profile=r.profile AND c.purchase=r.related
@@ -218,13 +275,25 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             data["phase"] = json!("specs");
         }
         data["note"] = json!(text);
+        data["delegate_to"] = Value::Null;
         data["comment"] = json!({"task":task,"id":comment});
         data["used_notes"] = json!([]);
         data["next_action"] = json!("Учесть комментарий и обновить вывод");
         tx.execute("UPDATE work_state SET state='auto', revision=revision+1 WHERE item=?1 AND state!='pass'",[format!("purchase:{profile}:{id}")])?;
         data
     } else if op == "research_enqueue" {
-        if let Some(item) = old {
+        if let Some(mut item) = old {
+            if let Some(project) = item.get("destination").and_then(Value::as_str) {
+                tx.execute(
+                    "DELETE FROM purchase_boards WHERE source_key=?1 AND project=?2",
+                    params![item["source_key"].as_str(), project],
+                )?;
+                tx.commit()?;
+                item = latest(db, Some(profile), Some(id))?
+                    .pop()
+                    .ok_or(Fault::Missing)?;
+            }
+            item["created"] = json!(false);
             return Ok(item);
         }
         let exists = tx
@@ -240,6 +309,11 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
     } else {
         let old = old.ok_or(Fault::Missing)?;
         let change: ResearchUpdate = serde_json::from_value(v.clone()).map_err(bad)?;
+        if let Some(name) = &change.delegate_to {
+            ensure!(change.phase != Phase::Ready && required(name,80)
+                && tx.query_row("SELECT EXISTS(SELECT 1 FROM workspace_settings WHERE kind='agent' AND name=?1)",[name], |r| r.get::<_,bool>(0))?,
+                bad("Для незавершённой проверки выберите агента из списка agents"));
+        }
         ensure!(
             change.used_notes.len() <= 30,
             bad("Слишком много ссылок на заметки")
@@ -299,7 +373,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             )
         );
         json!({"profile":profile,"id":id,"phase":change.phase,"revision":change.revision+1,
-            "used_notes":change.used_notes,
+            "used_notes":change.used_notes,"delegate_to":change.delegate_to,
             "note":change.note,"risks":change.risks.as_deref().unwrap_or(old["risks"].as_str().unwrap_or("")),
             "next_action":change.next_action,"estimate":estimate,"deadline":old["deadline"],"customer":old["customer"],"number":old["number"],"max_sum":old["max_sum"]})
     };
@@ -311,7 +385,12 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
         tx.execute("INSERT INTO research_replies(task,comment,profile,purchase,revision) VALUES(?1,?2,?3,?4,?5)", params![v["task"].as_i64(),v["comment"].as_i64(),profile,id,data["revision"].as_i64()])?;
     }
     tx.commit()?;
-    latest(db, Some(profile), Some(id))?
+    let mut saved = latest(db, Some(profile), Some(id))?
         .pop()
-        .ok_or(Fault::Missing.into())
+        .ok_or(Fault::Missing)?;
+    // Only the caller that inserted the journal may start a new investigation.
+    if op == "research_enqueue" {
+        saved["created"] = json!(true);
+    }
+    Ok(saved)
 }

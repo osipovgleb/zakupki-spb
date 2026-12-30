@@ -92,7 +92,7 @@ impl Gateway {
         self.forward("kanzo_boards", p).await
     }
     #[tool(
-        description = "По поручению пользователя добавить сохранённую закупку на доску. Сначала kanzo_boards, затем используйте точный project. Повторный вызов сохраняет общую задачу, статус, комментарии и размещения на других досках. Для Исследований используйте research_enqueue.",
+        description = "По поручению пользователя добавить сохранённую закупку на доску. Для явного переноса с доски исследований укажите move_from_research=true. Сначала kanzo_boards, затем используйте точный project. Повторный вызов сохраняет общую задачу, статус, комментарии и размещения на других досках. Для Исследований используйте research_enqueue.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -172,7 +172,7 @@ impl Gateway {
         self.forward("roles", p).await
     }
     #[tool(
-        description = "Имена, версии и модели агентов. Инструкции выбранного агента доступны через agent_get.",
+        description = "Имена, версии и модели агентов. Поле main отмечает главного агента для новых исследований из «Тендеров». Инструкции выбранного агента доступны через agent_get.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

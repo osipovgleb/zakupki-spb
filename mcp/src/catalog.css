@@ -30,8 +30,8 @@ main.show-catalog>:not(#catalog){display:none!important}
 #purchase-dialog .entity-pane .result:hover{background:var(--hover)}
 #purchase-dialog .entity-pane .result .title{font-size:14px}
 #purchase-dialog .entity-pane .result .meta{display:none}
-#purchase-dialog .entity-pane details{border-top:1px solid var(--border);padding-top:12px}
-#purchase-dialog .entity-pane summary{font-weight:500;color:var(--text)}
+#purchase-dialog .purchase-section{margin-top:20px}
+#purchase-dialog .purchase-section .history-entry:first-of-type{border-top:0;padding-top:0}
 #purchase-dialog .entity-pane strong{overflow-wrap:anywhere}
 #purchase-dialog .entity-pane input[type=file]{width:100%}
 #purchase-dialog .entity-pane label{min-width:0}

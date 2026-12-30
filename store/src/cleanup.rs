@@ -90,7 +90,7 @@ const AREAS: &[Area] = &[
         label: "Исследования и расчёты",
         count: "SELECT count(*) FROM research WHERE revision=1",
         requires: &[],
-        clear: "DELETE FROM research_links; DELETE FROM research",
+        clear: "DELETE FROM research_transfers; DELETE FROM research_links; DELETE FROM research",
     },
     Area {
         key: "documents",
@@ -123,6 +123,13 @@ const AREAS: &[Area] = &[
         count: "SELECT count(*) FROM feedback",
         requires: &[],
         clear: "DELETE FROM feedback",
+    },
+    Area {
+        key: "excluded_tenders",
+        label: "Исключённые тендеры",
+        count: "SELECT count(*) FROM feed_exclusions",
+        requires: &[],
+        clear: "DELETE FROM feed_exclusions",
     },
     Area {
         key: "registry",
@@ -262,7 +269,8 @@ mod tests {
             .is_err()
         );
         let count = |c: &Connection, q: &str| c.query_row(q, [], |r| r.get::<_, u32>(0)).unwrap();
-        assert_eq!(count(&db.0, "SELECT count(*) FROM workspace_settings"), 2);
+        assert_eq!(count(&db.0, "SELECT count(*) FROM workspace_settings"), 3);
+        assert_eq!(count(&db.0, "SELECT count(*) FROM main_agent"), 1);
         clear(
             &mut db.0,
             &BTreeSet::from(["chats".into(), "agents".into()]),
@@ -274,6 +282,7 @@ mod tests {
             ),
             1
         );
+        assert_eq!(count(&db.0, "SELECT count(*) FROM main_agent"), 0);
         assert_eq!(count(&db.0, "SELECT count(*) FROM chat_messages"), 0);
         assert_eq!(
             count(

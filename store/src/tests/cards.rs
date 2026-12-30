@@ -110,7 +110,7 @@ fn share_roles_and_link_one_card() {
 }
 
 #[test]
-fn fresh_workspace_opens_empty_and_rejects_other_schemas() {
+fn fresh_workspace_only_has_the_main_agent_and_rejects_other_schemas() {
     let path = std::env::temp_dir().join(format!("zakaz-fresh-{}.sqlite", std::process::id()));
     for _ in 0..2 {
         let mut db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
@@ -123,7 +123,8 @@ fn fresh_workspace_opens_empty_and_rejects_other_schemas() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|area| area["count"].as_i64().unwrap_or_default() == 0)
+                .all(|area| area["count"].as_i64().unwrap_or_default()
+                    == i64::from(area["key"] == "agents"))
         );
         assert!(handle(&mut db, "feed_read", json!({})).unwrap()["data"].is_null());
     }
@@ -177,6 +178,15 @@ fn a_standalone_purchase_can_be_linked_and_detached_without_changing_the_journal
     assert_eq!(updated["history"].as_array().unwrap().len(), 1);
     assert_eq!(updated["related_purchases"].as_array().unwrap().len(), 1);
     assert_eq!(updated["related_purchases"][0]["price_kopecks"], 19000);
+    let board = handle(&mut db, "research_board", json!({})).unwrap();
+    let row = &board["items"][0];
+    assert_eq!(row["related_count"], 1);
+    assert_eq!(row["purchase_revision"], 1);
+    assert_eq!(
+        row["has_decision"],
+        !card()["decision"].as_str().unwrap_or("").is_empty()
+    );
+    assert!(updated.get("purchase_revision").is_none());
     assert_eq!(
         updated["related_purchases"][0]["delivery_date"],
         "2027-01-15"
@@ -184,6 +194,8 @@ fn a_standalone_purchase_can_be_linked_and_detached_without_changing_the_journal
     let mut unlink = link;
     unlink["linked"] = json!(false);
     handle(&mut db, "research_link", unlink).unwrap();
+    let board = handle(&mut db, "research_board", json!({})).unwrap();
+    assert_eq!(board["items"][0]["related_count"], 0);
     assert_eq!(
         handle(&mut db, "research_get", research).unwrap()["related_purchases"],
         json!([])

@@ -6,7 +6,12 @@ use url::Url;
 use crate::sqlite::read_many;
 use crate::{Fault, bad, valid_key};
 
-fn source_key(link: &str, id: &str) -> String {
+// Journal entries outlive the decision, even if the last phase was pricing.
+pub(super) fn research_stage(stage: &str) -> bool {
+    matches!(stage, "inbox" | "review")
+}
+
+pub(super) fn source_key(link: &str, id: &str) -> String {
     if id.starts_with("manual-") {
         return format!("manual:{id}");
     }
@@ -50,7 +55,7 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
         )?;
         return Ok(json!({"items":items}));
     }
-    let items = read_many(
+    let mut items = read_many(
         db,
         "SELECT json_object('source_key', source.source_key,
           'purchase', json((SELECT json_object('id',i.purchase,
@@ -67,8 +72,10 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
              FROM purchase_locations l WHERE l.source_key=source.source_key)),
           'excluded_projects',json((SELECT json_group_array(project) FROM purchase_boards b
             WHERE b.source_key=source.source_key AND b.excluded=1)),
-          'in_research',EXISTS(SELECT 1 FROM purchase_identities i JOIN research r USING(profile,purchase)
-            WHERE i.source_key=source.source_key),
+          'in_research',NOT EXISTS(SELECT 1 FROM feed_exclusions e WHERE source.source_key='estore:' || e.purchase)
+              AND EXISTS(SELECT 1 FROM purchase_identities i JOIN research r USING(profile,purchase)
+            WHERE i.source_key=source.source_key AND NOT EXISTS (
+              SELECT 1 FROM research_transfers t WHERE t.source_key=i.source_key)),
           'physical_links', json((SELECT json_group_array(json(entry)) FROM (
            SELECT json_object('task',l.task,'project',l.project,'id',l.purchase) AS entry
            FROM purchase_identities i JOIN kanzo_links l ON l.profile=i.profile AND l.purchase=i.purchase
@@ -81,6 +88,14 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
             SELECT i.source_key FROM purchase_identities i WHERE i.profile=?2 AND i.purchase=?3))",
         params![v["task"].as_i64(), v["profile"].as_str(), v["id"].as_str()],
     )?;
+    for group in &mut items {
+        if !group["purchase"]["stage"]
+            .as_str()
+            .is_some_and(research_stage)
+        {
+            group["in_research"] = json!(0);
+        }
+    }
     Ok(json!({"items":items}))
 }
 
@@ -102,24 +117,40 @@ pub fn membership(db: &Connection, op: &str, data: Value) -> Result<Value> {
         .and_then(|links| links.iter().find(|link| link["project"] == "zakupki"))
         .and_then(|link| link["task"].as_i64())
         .context("У закупки нет основной карточки")?;
+    let tx = db.unchecked_transaction()?;
     if op == "purchase_board_add" {
         ensure!(
             data["profile"].is_string() && data["id"].is_string(),
             Fault::Missing
         );
         ensure!(data["automatic"] != true, bad("Выберите доску явно"));
-        db.execute(
+        tx.execute(
             "INSERT INTO purchase_boards(source_key,project) VALUES(?1,?2)
                 ON CONFLICT(source_key,project) DO UPDATE SET excluded=0",
             params![source, project],
         )?;
+        if data["move_from_research"] == true {
+            ensure!(
+                group["items"][0]["in_research"] == 1,
+                bad("Карточка уже не в исследованиях")
+            );
+            tx.execute(
+                "INSERT INTO research_transfers(source_key, project) VALUES(?1,?2)",
+                params![source, project],
+            )?;
+        }
     } else {
         ensure!(data["task"].as_i64() == Some(task), Fault::Missing);
-        db.execute(
+        tx.execute(
+            "DELETE FROM research_transfers WHERE source_key=?1 AND project=?2",
+            params![source, project],
+        )?;
+        tx.execute(
             "UPDATE purchase_boards SET excluded=1 WHERE source_key=?1 AND project=?2",
             params![source, project],
         )?;
     }
+    tx.commit()?;
     let included = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM purchase_boards WHERE source_key=?1 AND project=?2 AND excluded=0)",
         params![source,project],

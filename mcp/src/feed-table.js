@@ -2,7 +2,7 @@
 const feedColumns={
   title:['Закупка',230],customer:['Заказчик',150],max_sum:['Цена',116,'money'],
   published:['Размещено',124,'time'],deadline:['Срок, МСК',124,'time'],
-  offer_count:['Оферты',94,'number'],phase:['Исследование',144],
+  offer_count:['Оферты',94,'number'],phase:['Исследование',176],
   number:['Номер закупки',143],id:['ID',82],status:['Статус',130],
   lowest_on_page:['Мин. оферта',126,'money',true],delivery_place:['Место поставки',214,'text',true],
   delivery_period:['Срок поставки',170,'text',true],contract_deadline:['Срок исполнения',149,'date',true],
@@ -140,7 +140,7 @@ function feedSort(rows,key,desc,value){
   });
 }
 
-function installFeedTable({call,open,body,dialog,button,container,drawer,phases,recordFor,act,isEnqueueing=()=>false,at,local,money,redraw,apply,msg}){
+function installFeedTable({call,open,body,dialog,button,container,drawer,phases,stageTitle,recordFor,act,archive,activity,isEnqueueing=()=>false,at,local,money,redraw,apply,msg}){
   const storageKey='zakaz.feed.table.v1';
   const filters=new Map();
   let layout=feedLayout(), extras={}, loaded='', request=0, source=[];
@@ -166,6 +166,7 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
     switch(key){
       case 'phase':{
         const record=recordFor(row);
+        if(record?.in_research===false&&record.purchase_stage)return stageTitle(record.purchase_stage);
         return record?(phases[record.phase]||'Открыть'):null;
       }
       case 'lowest_on_page':if(row.offer_count===0)return null;
@@ -328,11 +329,18 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
     const td=el('td',{class:cellClass(key)+(urgent?' urgent':''),'data-column':key});
     if(key==='phase'){
       const busy=isEnqueueing(row);
+      if(row.excluded){
+        td.append(archive(row));
+        return td;
+      }
       const control=button(busy?'Добавляем…':v||'Исследовать',()=>act(row,control),v?'btn tracked':'btn');
-      control.title=v?'Открыть карточку на доске «Исследования»':'Поставить в очередь без запуска агента';
+      control.title=v?'Открыть карточку тендера':'Добавить на доску «Исследования» и поручить главному агенту на Mac';
       control.dataset.researchId=row.id;
       control.disabled=busy;
       td.append(control);
+      if(archive)td.append(archive(row,busy));
+      const status=v&&recordFor(row)?.in_research!==false&&activity?.(recordFor(row));
+      if(status)td.append(el('small',{class:'feed-owner',title:status},status));
       return td;
     }
     const type=feedColumn(key)[2];
@@ -351,7 +359,8 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
     return td;
   }
   function render(rows,limit,now){
-    const {keys,sort,desc}=layout;
+    const {sort,desc}=layout;
+    const keys=rows[0]?.excluded&&!layout.keys.includes('phase')?[...layout.keys,'phase']:layout.keys;
     feedSort(rows,sort,desc,value);
     const table=el('table',{class:'feed-table','aria-label':'Тендеры'});
     const cols=el('colgroup',{}),headers=el('tr',{}),tbody=el('tbody',{});
@@ -374,7 +383,7 @@ function installFeedTable({call,open,body,dialog,button,container,drawer,phases,
       tr.onclick=event=>{
         if(!event.target.closest('button')&&!window.getSelection()?.toString())drawer.show(row);
       };
-      tbody.append(draggablePurchase(tr,{id:row.id,title:row.title,from_feed:true}));
+      tbody.append(row.excluded?tr:draggablePurchase(tr,{id:row.id,title:row.title,from_feed:true}));
     }
     table.append(cols,el('thead',{},headers),tbody);
     container.append(table);

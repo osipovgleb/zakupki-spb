@@ -367,6 +367,8 @@ fn save_knowledge(db: &Connection, edit: KnowledgeEdit) -> Result<Value> {
 
 pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
     match op {
+        "agents" => super::agents::list(db),
+        "agent_main" => super::agents::select(db, v),
         "board_field_layouts"
         | "board_field_layout_save"
         | "board_field_values"

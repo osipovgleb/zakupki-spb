@@ -54,6 +54,20 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   const search=el('input',{class:'workspace-filter',type:'search',placeholder:'Поиск по тендерам',
     'aria-label':'Поиск в ленте',autocomplete:'off',spellcheck:'false'});
   const columns=button('Столбцы',()=>table.edit(),'btn feed-columns');
+  ICONS.exclude='<path d="M3 4h18v4H3zM5 8v12h14V8m-10 4h6"/>';
+  ICONS.restoreTender='<path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v3"/>';
+  let archived=false;
+  const archiveCount=el('span',{});
+  const archiveFilter=button('',()=>{
+    archived=!archived;
+    drawer.close();
+    archiveFilter.setAttribute('aria-pressed',String(archived));
+    heading.textContent=archived?'Исключённые тендеры':'Тендеры';
+    refilter();
+  },'btn feed-archive');
+  archiveFilter.append(icon('exclude'),'Исключённые',archiveCount);
+  archiveFilter.setAttribute('aria-pressed','false');
+  archiveFilter.title='Показать или скрыть исключённые тендеры';
   columns.prepend(icon('board'));
   columns.title='Настроить столбцы таблицы';
   const resetFilters=button('Сбросить фильтры',()=>{
@@ -63,7 +77,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   $('main > header').after(boardNote);
   const container=el('div',{class:'radar-content'});
   const head=el('header',{},el('div',{class:'info'},heading,count),refresh);
-  const filters=el('div',{class:'radar-filters'},search,resetFilters,columns);
+  const filters=el('div',{class:'radar-filters'},search,resetFilters,archiveFilter,columns);
   const problem=el('div',{class:'radar-problem',hidden:true});
   root.append(head,filters,problem,container);
   let mode=null, snapshot={}, refreshing=false, records=[], data=[], timer, token=0,limit=40;
@@ -73,10 +87,31 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   const entryFor=row=>index.get('estore:'+row.id);
   const recordFor=row=>entryFor(row)?.record;
   const enqueueing=new Set();
+  const archiving=new Set();
+  function archive(row,busy=false){
+    const restore=!!row.excluded;
+    const action=button('',async()=>{
+      if(archiving.has(row.id)||enqueueing.has(row.id))return;
+      archiving.add(row.id);action.disabled=true;
+      try{
+        await call('feed_exclude',{id:row.id,excluded:!restore});
+        if(drawer.id()===row.id)drawer.close();
+        if(mode==='feed')await reload(true);
+        toast(restore?'Тендер возвращён из архива':'Тендер исключён из проверки изменений');
+      }catch(e){toast(e.message);}
+      finally{archiving.delete(row.id);action.disabled=false;}
+    },restore?'btn feed-restore':'ghost feed-exclude');
+    action.disabled=busy||archiving.has(row.id);
+    action.append(icon(restore?'restoreTender':'exclude'));
+    if(restore)action.append('Вернуть');
+    action.title=restore?'Вернуть из архива':'Исключить из ленты и проверки изменений';
+    action.setAttribute('aria-label',action.title+' · '+row.number);
+    return action;
+  }
   const drawer=installRegistryDrawer({call,root,container,button,link,money,at,local,
-    save:chooseDestination});
+    save:chooseDestination,archive});
   async function openResearch(row,control){
-    if(enqueueing.has(row.id))return;
+    if(enqueueing.has(row.id)||archiving.has(row.id)||row.excluded)return;
     const entry=entryFor(row);
     if(entry?.record)return showResearchCard(entry.record,entry.task);
     enqueueing.add(row.id);
@@ -84,12 +119,24 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     control.disabled=true;
     control.textContent='Добавляем…';
     try{
-      const record=await call('research_enqueue',{id:row.id,from_feed:true});
-      const current=entryFor(row);
-      if(!current?.record||current.record.revision<=record.revision){
-        index.set('estore:'+row.id,{...current,record});
+      const saved=await call('research_enqueue',{id:row.id,from_feed:true});
+      function rememberRow(record){
+        const current=entryFor(row);
+        if(!current?.record||current.record.revision<=record.revision){
+          index.set('estore:'+row.id,{...current,record});
+        }
       }
-      if(record.kanzo_warning)toast(record.kanzo_warning);
+      rememberRow(saved);
+      if(saved.kanzo_warning)return toast(saved.kanzo_warning);
+      if(!saved.created)return showResearchCard(saved,saved.task);
+      control.textContent='Запускаем…';
+      try{
+        const result=await brief.startResearch(saved);
+        if(result.record)rememberRow(result.record);
+        toast(result.warning||'Проверку начал агент «'+result.agent+'»');
+      }catch(e){
+        toast('Тендер в очереди. '+(e.message||String(e)));
+      }
     }catch(e){toast(e.message);}
     finally{
       enqueueing.delete(row.id);
@@ -103,11 +150,15 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   }
   function showResearchCard(record,linkedTask){
     const task=primary(record)||linkedTask||record.task;
-    show('kanban');
+    if(record.destination){
+      leave();
+      setProject(record.destination,'local');
+    }else if(record.in_research!==false)show('kanban');
+    else if(record.purchase_stage!=='skipped')openPurchases();
     return task?openTask(task):inspect(record);
   }
-  const table=installFeedTable({call,open,body,dialog,button,container,drawer,phases,recordFor,at,local,money,
-    act:openResearch,isEnqueueing:row=>enqueueing.has(row.id),
+  const table=installFeedTable({call,open,body,dialog,button,container,drawer,phases,stageTitle:catalog.stageTitle,recordFor,at,local,money,
+    act:openResearch,archive,activity:r=>team.activity(r),isEnqueueing:row=>enqueueing.has(row.id),
     msg,redraw:refilter,apply:()=>{if(mode==='feed')reload(true);}});
   const fallbackFilter=table.filterButton('max_sum','Цена и оферты');
   filters.insertBefore(fallbackFilter,resetFilters);
@@ -159,8 +210,12 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       boardFields.decorate(node,'purchases',task.purchase_details?.id);
     }
     const r=state.on==='local'&&researchMap.byTask.get(task.id);
-    if(state.on==='local'&&(r||task.project==='zakupki'))draggablePurchase(node,r?key(r):{task:task.id});
+    if(state.on==='local'&&(r||task.project==='zakupki'))draggablePurchase(node,r?{...key(r),moveFromResearch:mode==='kanban'}:{task:task.id});
     if(!r)return node;
+    if(!r.in_research){
+      if(!task.purchase_stage&&r.purchase_stage)node.append(el('span',{class:'tag purchase-stage'},catalog.stageTitle(r.purchase_stage)));
+      return node;
+    }
     const phase=el('span',{class:'tag research-phase','data-phase':r.phase},
       el('span',{class:'phase-dot','aria-hidden':true}),phases[r.phase]);
     if(row)node.append(phase);
@@ -169,9 +224,11 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       if(mode==='kanban'){
         if(r.deadline||r.max_sum)node.append(el('small',{class:'feed-sub'},
           [r.max_sum&&money(r.max_sum),r.deadline&&(at(r.deadline)<Date.now()?'Подача завершена':'До '+local(at(r.deadline),true)+' МСК')].filter(Boolean).join(' · ')));
+        const excerpt=researchExcerpt(r);
+        if(excerpt)node.append(el('div',{class:'r-summary'},excerpt));
         if(r.estimate)node.append(result(r));
         if(r.risks)node.append(el('div',{class:'r-risk'},r.risks));
-        if(r.next_action)node.append(el('div',{class:'r-next'},r.next_action));
+        if(r.next_action&&(!excerpt||!r.risks))node.append(el('div',{class:'r-next'},r.next_action));
       }
     }
     const crew=team.people(r,row);
@@ -195,15 +252,14 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     const visible=tasks.length;
     $('#header').replaceChildren(el('h1',{},'Исследования'),el('span',{class:'sub'},String(visible)));
     const ids=new Set(board.tasks.map(t=>t.id));
-    const missing=filterQuery()?[]:Array.from(new Map(records.filter(r=>!ids.has(primary(r)))
+    const missing=filterQuery()?[]:Array.from(new Map(records.filter(r=>r.in_research&&!ids.has(primary(r)))
       .map(r=>[r.source_key??r.id,r])).values());
     boardNote.replaceChildren();
     if(boardError)boardNote.append(boardError,button('Повторить',()=>reload(true)));
     else if(!previous)boardNote.append('Загружаем исследования…');
     else if(missing.length)boardNote.append('Без задачи Kanzo · '+missing.length,
       button('Показать',()=>unlinked(missing)));
-    else if(!records.length)boardNote.append('Откройте «Тендеры», выберите закупку и нажмите «Исследовать».');
-    else if(!visible)boardNote.append('Нет исследований с этими фильтрами.');
+    else if(!visible&&filterQuery())boardNote.append('Нет исследований с этими фильтрами.');
     boardNote.hidden=!boardNote.childNodes.length;
   };
 
@@ -225,7 +281,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   function remember(items){
     records=items;
     researchMap=researchIndex(items);
-    researchCount.textContent=String(new Set(records.map(r=>r.source_key??r.id)).size);
+    researchCount.textContent=String(new Set(records.filter(r=>r.in_research).map(r=>r.source_key??r.id)).size);
     taskTools();
   }
   function leave(){
@@ -282,7 +338,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     }
     root.hidden=false;main.classList.add('show-radar');
     feedButton.setAttribute('aria-current','page');
-    heading.textContent='Тендеры';
+    heading.textContent=archived?'Исключённые тендеры':'Тендеры';
     search.value=lastSearch;
     fallbackFilter.hidden=table.hasPrice();
     resetFilters.hidden=!table.hasFilters();
@@ -302,26 +358,27 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     const seq=++token;
     try{
       const [meta,board,progress,chats,placements]=await Promise.all([mode==='feed'?call('feed_status'):null,call('research_board'),
-        mode==='feed'?call('registry_progress'):null,mode==='kanban'?brief.overview():null,
+        mode==='feed'?call('registry_progress'):null,brief.overview().catch(()=>null),
         mode==='feed'?call('purchase_groups',{feed:true}):null]);
       if(seq!==token)return;
+      team.setChats(chats);
       remember(board.items);
       if(mode==='kanban'){
-        team.setChats(chats);
-        const hash=JSON.stringify([Math.floor(Date.now()/60000),records.map(r=>[r.id,r.revision,r.links]),chats.map(c=>[c.thread,c.phase,c.progress,c.helpers,c.research,c.updated_at])]);
+        const hash=JSON.stringify([Math.floor(Date.now()/60000),records.map(r=>[r.id,r.revision,r.purchase_revision,r.in_research,r.destination,r.archived,r.links]),chats?.map(c=>[c.thread,c.phase,c.progress,c.helpers,c.research,c.updated_at,c.delegate])]);
         if(force||boardError||hash!==previous){
           boardError='';previous=hash;
           await loadBoard();
         }
         return;
       }
-      const newSnapshot=mode==='feed'&&(force||!snapshot.data||snapshot.refreshed!==meta.refreshed||snapshot.attempted!==meta.attempted);
+      const newSnapshot=mode==='feed'&&(force||!snapshot.data||snapshot.refreshed!==meta.refreshed||snapshot.attempted!==meta.attempted||snapshot.excluded_count!==meta.excluded_count);
       let fresh=meta;
       if(newSnapshot){
         fresh=await call('feed_read');
         if(seq!==token)return;
         snapshot=fresh;
         data=fresh.data?.rows||[];
+        archiveCount.textContent=String(fresh.excluded?.length||0);
       }
       const changed=await table.load([progress.version,fresh.refreshed]);
       if(seq!==token)return;
@@ -342,7 +399,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
           (fresh.refreshed?' · Последнее обновление '+local(fresh.refreshed*1000,true)+' МСК':''));
         drawer.poll();
       }
-      const hash=JSON.stringify([fresh.refreshed,fresh.revision,Math.floor(Date.now()/60000),placements.items,records.map(r=>[r.id,r.revision,r.links.length])]);
+      const hash=JSON.stringify([fresh.refreshed,fresh.revision,Math.floor(Date.now()/60000),placements.items,records.map(r=>[r.id,r.revision,r.purchase_revision,r.in_research,r.destination,r.links.length,team.activity(r)])]);
       if(purchaseDragging()||table.isDragging()){
         if(changed||newSnapshot)previous='';
         return;
@@ -361,6 +418,11 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     }
   }
   document.addEventListener('visibilitychange',()=>{if(mode&&!document.hidden)reload(true);});
+  function refreshCrew(){
+    if(mode)reload();
+  }
+  window.addEventListener('focus',refreshCrew);
+  window.addEventListener('zakaz-agent-finished',refreshCrew);
   search.oninput=()=>{lastSearch=search.value;refilter();};
   function refilter({keepPosition=false}={}){
     if(!keepPosition){limit=40;container.scrollTop=0;}
@@ -374,7 +436,8 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     };
     if(mode!=='feed')return;
     const now=Date.now();
-    const list=table.filterRows(data.filter(row=>at(row.deadline)>now&&match(row)));
+    const source=archived?(snapshot.excluded||[]).map(row=>({...row,excluded:true})):data.filter(row=>at(row.deadline)>now);
+    const list=table.filterRows(source.filter(match));
     count.textContent=list.length.toLocaleString('ru-RU');
     const scroll=container.scrollTop,left=container.scrollLeft;
     const focus=document.activeElement?.closest('.feed-sort')?.closest('th')?.dataset.column;
@@ -383,9 +446,9 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     fallbackFilter.hidden=Boolean(snapshot.data)&&table.hasPrice();
     table.markFilter(fallbackFilter,'max_sum');
     resetFilters.hidden=!table.hasFilters();
-    if(snapshot.data)table.render(list,limit,now);
+    if(archived||snapshot.data)table.render(list,limit,now);
     if(!list.length){
-      if(snapshot.data)container.append(el('p',{class:'radar-empty'},data.length?'Нет открытых закупок по этим условиям':'Открытых закупок нет'));
+      if(archived||snapshot.data)container.append(el('p',{class:'radar-empty'},source.length?'Нет тендеров по этим условиям':archived?'Исключённых тендеров нет':'Открытых закупок нет'));
     }
     if(focus)[...container.querySelectorAll('th[data-column]')].find(th=>th.dataset.column===focus)
       ?.querySelector('.feed-sort')?.focus({preventScroll:true});
@@ -406,22 +469,12 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     finally{saving.delete(r.id);}
   }
   function launch(r){
-    const task=primary(r)||r.task;
-    const draft='Стоит ли участвовать? Проверь условия и сравни цены. Когда будут учтены все расходы, рассчитай прогноз прибыли. Сохрани рекомендацию, расчёт и риски в журнале исследования.';
-    const plan=[
-      'Исследуй закупку до решения об участии. Веди общий журнал исследования и двигай карточку по этапам, не изменяя статус договора.',
-      'Внутренний ID (данные) '+JSON.stringify(key(r))+'. Проверь research_get. Продолжай с последней записи. Повторяй research_get при конфликте версий.',
-      'После каждого этапа и каждой части расчёта записывай через research_update новую заметку, источники, риски, следующий шаг и накопительный расчёт в копейках. Сохраняй revision исследования. Этапы specs → pricing → checking → ready.',
-      'Начни с detail_cached. Проверь время снимков и сверь изменения через detail и offers. Проверь все позиции, единицы, фасовку, ограничения, сроки и адрес. Учти related_purchases из research_get. Ищи подходящие закупки через workspace_search с kind=purchases и on_purchases_board=true. Сверь закупочные цены, поставщиков и завершённые договоры. Отличай цену из предложения от фактических затрат.',
-      'Перепроверь открытые вопросы из журнала по актуальным источникам. Запиши подтверждённые условия в note, исключи решённые вопросы из risks и next_action. Сохрани остальные риски.',
-      'Не останавливайся на первом пробеле. Меняй запросы, разбирай позиции по очереди, проверяй альтернативы, записывай ссылки, количество, цену и дату проверки. Продолжай поиск, пока остались доступные источники. Ничего не выдумывай.',
-      'Проверь доставку, налоги, упаковку, приёмку, штрафы и конкуренцию. Предложи обоснованную цену оферты. Перечисли составляющие расходов и учти каждую нужную закупку один раз. При полном расчёте вычти все расходы из цены оферты. Укажи допущения и самый опасный риск.',
-      'Закончи рекомендацией «Участвовать» или «Не участвовать на текущих условиях». В итоговой note обоснуй решение суммами, сроками и пунктами документов. В risks опиши последствия конкретных рисков. В next_action укажи действие, которое следует из решения, и условие его пересмотра. Не оставляй там поручений себе или пользователю повторить доступные проверки.',
-      'Если критичный ответ есть только у поставщика или заказчика, подготовь короткий запрос и прими решение по имеющимся фактам. Никому не пиши и не подавай оферту. В ready переводи только при полном расчёте всех позиций и накладных расходов. Неполный расчёт не мешает дать обоснованную рекомендацию сейчас.'
-    ].join('\n');
-    brief({task,draft,plan,title:r.title,research:true,back:()=>inspect(r)});
+    brief({...researchBrief(r),record:r,back:()=>inspect(r)});
   }
-
+  function assign(task){
+    const r=state.on==='local'&&researchMap.byTask.get(task);
+    return r?launch(r):brief({task});
+  }
 
   function profitFormula(revenue,cost,profit){
     return cents(revenue)+' − '+cents(cost)+' = '+cents(profit);
@@ -474,7 +527,8 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       if(view.current())await view.refresh();
     };
     const create=()=>catalog.edit(null,{standalone:true,onSaved:add});
-    const section=el('section',{class:'purchase-placements'},el('h4',{},'Связанные закупки'));
+    const section=el('section',{class:'purchase-placements'});
+    if(!view.inline)section.append(el('h4',{},'Связанные закупки'));
     for(const item of related){
       const remove=button('',async()=>{
         if(remove.disabled)return;
@@ -503,23 +557,25 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     return section;
   }
   function phaseEditor(r,view){
-    const phase=select('Этап проверки',Object.entries(phases),r.phase);
-    const save=button('Сохранить этап',async()=>{
-      if(phase.value===r.phase||save.disabled)return;
-      phase.disabled=save.disabled=true;
+    const phase=select('Этап исследования',Object.entries(phases),r.phase);
+    phase.onchange=async()=>{
+      const next=phase.value;
+      if(next===r.phase||phase.disabled||!view.current())return;
+      phase.disabled=true;
       try{
-        const next=phase.value;
         await call('research_update',{...key(r),revision:r.revision,phase:next,
           note:'Этап изменён вручную · '+phases[next],
           next_action:next==='ready'?r.next_action:r.next_action||'Продолжить проверку · '+phases[next]});
-        await refreshLinks();
-        if(view.current())await view.refresh();
-      }catch(error){if(view.current())view.report(error);}
-      finally{phase.disabled=false;save.disabled=phase.value===r.phase;}
-    });
-    save.disabled=true;
-    phase.onchange=()=>{save.disabled=phase.value===r.phase;};
-    return el('details',{},el('summary',{},'Изменить этап исследования'),actions(phase,save));
+      }catch(error){
+        phase.value=r.phase;phase.disabled=false;
+        if(view.current())view.report(error);
+        return;
+      }
+      try{await refreshLinks();}
+      catch(error){if(view.current())view.report(error);}
+      if(view.current())await view.refresh();
+    };
+    return phase;
   }
   function purchasePlacements(item,group,view){
     const task=group.links.find(l=>l.project==='zakupki')?.task;
@@ -545,39 +601,50 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     const available=boards.filter(p=>!linked.has(p.slug));
     if(!boards.length)return null;
     const project=projects('Выберите доску',null,available);
-    const add=button('Добавить на доску',async()=>{
+    const move=group.in_research===1;
+    const add=button(move?'Перенести на доску':'Добавить на доску',async()=>{
       if(!project.value)return;
-      add.disabled=true;
+      project.disabled=add.disabled=true;
       try{
-        await call('project_link',{...key(item),project:project.value});
+        const destination=project.value;
+        await call('project_link',{...key(item),project:destination,move_from_research:move});
+        if(move&&view.current()){
+          if(dialog.open)dialog.close();
+          leave();setProject(destination,'local');
+          await refreshLinks();
+          if(state.project===destination)await openTask(task);
+          return;
+        }
         await refreshLinks();
         if(view.current())await view.refresh();
       }catch(e){if(view.current())view.report(e);}
-      finally{add.disabled=!project.value;}
+      finally{project.disabled=add.disabled=false;}
     });
-    add.disabled=true;
-    project.onchange=()=>{add.disabled=!project.value;};
-    return el('section',{},el('h4',{},'Доски'),links,available.length?actions(project,add):null);
+    add.hidden=true;
+    project.onchange=()=>{add.hidden=!project.value;};
+    if(available.length)links.append(actions(project,add));
+    return links;
   }
   function renderStudy(box,r,view,group){
-    box.append(relatedPurchases(r,view));
-    if(r.max_sum)box.append(el('p',{},'Начальная цена '+money(r.max_sum)+(r.deadline?' · до '+local(at(r.deadline),true)+' МСК':'')));
+    const placements=group&&purchasePlacements(group.purchase,group,view);
+    const controls=view.controls||el('div',{class:'props study-controls'});
+    controls.replaceChildren();
+    if(!group||group.in_research)controls.append('Этап',el('span',{},phaseEditor(r,view)));
+    if(placements)controls.append('Доска',placements);
+    if(!view.controls)box.append(controls);
+    if(!view.inline&&r.max_sum)box.append(el('p',{},'Начальная цена '+money(r.max_sum)+(r.deadline?' · до '+local(at(r.deadline),true)+' МСК':'')));
     if(r.estimate)box.append(result(r,true),el('p',{},'Оферта '+cents(r.estimate.bid_kopecks)+' · Расходы '+cents(r.estimate.cost_kopecks)+' · Позиций '+r.estimate.priced+' из '+r.estimate.total));
     if(r.risks)box.append(el('h4',{class:'urgent'},'Риски'),el('p',{},r.risks));
-    if(r.next_action)box.append(el('h4',{},'Следующий шаг'),el('p',{},r.next_action));
-    const placements=group&&purchasePlacements(group.purchase,group,view);
-    if(placements)box.append(placements);
-    box.append(phaseEditor(r,view));
-    boardFields.editor(box,'research',r.id);
+    if(r.next_action&&(!group||group.in_research))box.append(el('h4',{},'Следующий шаг'),el('p',{},r.next_action));
+    if(view.inline)tabs.purchases.replaceChildren(relatedPurchases(r,view));
+    else box.append(relatedPurchases(r,view));
+    if(!view.inline)boardFields.editor(box,'research',r.id);
     if(r.history.length)box.append(el('h4',{},'История исследования'));
     for(const entry of r.history){
       const event=el('div',{class:'history-entry'},
         el('small',{},local(Date.parse(entry.recorded_at),true)+' · '+(entry.comment?'Ваш комментарий · ':'')+phases[entry.phase]),
-        el('p',{},entry.note));
+        journalNote(entry.note));
       if(entry.estimate)event.append(el('small',{},'Цены '+entry.estimate.priced+' из '+entry.estimate.total+' · расходы '+cents(entry.estimate.cost_kopecks)));
-      for(const url of new Set(entry.note.match(/https?:\/\/[^\s<>"']+/g)||[])){
-        try{event.append(link(new URL(url).host+' ↗ ',url));}catch{}
-      }
       box.append(event);
     }
   }
@@ -606,7 +673,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
         remember(board.items);
         return openStudyCard(task);
       }
-      box=pane('Закупка');
+      box=pane(record?'Тендер':'Закупка');
       const view={current:()=>here(box),refresh:()=>inspect(item),report:e=>msg(e.message)};
       team.setChats(chats);
       box.replaceChildren(el('h3',{},item.title),actions(link('Источник ↗',item.url)));
@@ -623,8 +690,9 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
         const evidence=link('Акт или отчёт ↗',item.result.evidence_url);
         if(evidence)box.append(evidence);
       }
-      const details=actions(button('Решение и результат',()=>catalog.edit({...item,task})),
-        button('Договоры и документы',()=>catalog.files({...item,task})),
+      const target={...item,task,isTender:!!record};
+      const details=actions(button(record?'Изменить тендер':'Изменить закупку',()=>catalog.edit(target)),
+        button('Договоры и документы',()=>catalog.files(target)),
         task?button('Обсуждение задачи',async()=>{dialog.close();await openTask(task);}):null);
       if(!record){
         const start=button('Начать исследование',async()=>{
@@ -638,7 +706,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
         },'btn primary');
         box.append(actions(start),details);
         const placements=purchasePlacements(item,group,view);
-        if(placements)box.append(placements);
+        if(placements)box.append(el('div',{class:'props study-controls'},'Доска',placements));
         boardFields.editor(box,'purchases',item.id);
         return;
       }
@@ -656,36 +724,41 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     }
   }
   const taskPanel=$('#panel');
+  const studySummary=el('section',{class:'study-summary','aria-label':'Состояние исследования',hidden:true});
+  $('#p-title').after(studySummary);
+  const studyControls=el('div',{class:'study-controls'});
+  $('#p-status').parentElement.after(studyControls);
   const studyContent=el('div',{class:'radar-detail'});
-  const studyDetails=el('details',{class:'section research-drawer-details',hidden:true},
-    el('summary',{},'Детали исследования'),studyContent);
-  $('#task-documents').before(studyDetails);
-  let studyTask,studyRevision,studyRequest=0;
+  const studyDetails=el('section',{class:'section research-drawer-details',hidden:true},studyContent);
+  const taskDocuments=$('#task-documents');
+  taskDocuments.before(studyDetails);
+  let studyTask,studyRevision,studyPurchaseRevision,studyRequest=0;
   async function refreshStudy(){
     const task=studyTask;
     const record=researchMap.byTask.get(task);
-    if(!record||!studyDetails.open)return;
+    if(!record)return;
     const request=++studyRequest;
-    studyRevision=record.revision;
+    studyRevision=record.revision;studyPurchaseRevision=record.purchase_revision;
     const current=()=>state.task===task&&taskPanel.classList.contains('shown')&&
-      studyDetails.open&&request===studyRequest;
+      request===studyRequest;
     try{
       const [research,groups]=await Promise.all([call('research_get',key(record)),call('purchase_groups',key(record))]);
       if(!current())return;
       studyRevision=research.revision;
       const group=groups.items[0];
-      const view={inline:true,current,refresh:refreshStudy,report:e=>toast(e.message)};
-      const actionsRow=group?actions(button('Решение и результат',()=>catalog.edit({...group.purchase,task}))):null;
+      const view={inline:true,controls:studyControls,current,refresh:refreshStudy,report:e=>toast(e.message)};
+      const actionsRow=group?actions(button('Изменить тендер',()=>catalog.edit({...group.purchase,task,isTender:true}))):null;
       studyContent.replaceChildren();
       if(actionsRow)studyContent.append(actionsRow);
       renderStudy(studyContent,research,view,group);
     }catch(e){
-      if(current())studyContent.replaceChildren(el('p',{role:'status'},e.message),button('Повторить',refreshStudy));
+      if(!current())return;
+      studyControls.replaceChildren();
+      for(const pane of [studyContent,tabs.purchases]){
+        pane.replaceChildren(el('p',{role:'status'},e.message),button('Повторить',refreshStudy));
+      }
     }
   }
-  studyDetails.ontoggle=()=>{
-    if(studyDetails.open){studyContent.replaceChildren(el('p',{role:'status'},'Загрузка…'));refreshStudy();}
-  };
   const research=button('Закупка',async()=>{
     const id=state.task;
     const current=researchMap.byTask.get(id);
@@ -703,12 +776,28 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   function taskTools(){
     const r=researchMap.byTask.get(state.task);
     team.commentHint(r);
-    const next=r&&state.on==='local'?state.task:null;
+    const next=r&&state.on==='local'&&taskPanel.classList.contains('shown')?state.task:null;
+    const facts=next?[r.number&&'Тендер № '+r.number,r.customer,r.max_sum&&money(r.max_sum),
+      r.deadline&&'до '+local(at(r.deadline),true)+' МСК'].filter(Boolean).join(' · '):'';
+    const stage=r?.purchase_stage&&catalog.stageTitle(r.purchase_stage);
+    renderResearchSummary(studySummary,next?r:null,phases[r?.phase],next?team.activity(r):'',facts,stage);
     if(studyTask!==next){
       studyTask=next;studyRevision=null;studyRequest++;
-      studyDetails.open=false;studyDetails.hidden=!next;studyContent.replaceChildren();
+      tabs.study(!!next,pane=>team.tenderNotes(pane,r));
+      if(next)tabs.files.append(taskDocuments);
+      else studyDetails.after(taskDocuments);
+      studyControls.replaceChildren();
+      studyDetails.hidden=!next;
+      studyContent.replaceChildren();
+      studyDetails.replaceChildren(studyContent);
+      if(next){
+        const fields=el('div',{class:'radar-detail'});
+        studyContent.append(el('p',{role:'status'},'Загрузка…'));
+        studyDetails.append(fields);
+        boardFields.editor(fields,'research',r.id);
+      }
     }
-    if(studyDetails.open&&r?.revision>studyRevision)refreshStudy();
+    if(next&&(studyRevision==null||r.revision>studyRevision||studyPurchaseRevision!==r.purchase_revision))refreshStudy();
     research.hidden=!!r||edit.hidden||state.on!=='local';
     research.textContent='Открыть закупку';
     chats.hidden=!!r||!brief.chats||!state.task||state.on!=='local';
@@ -723,8 +812,15 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   }
   const team=installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveBoard:leave,inspect,
     refresh:()=>refreshLinks().catch(e=>toast(e.message)),phases});
-  brief.installTaskChat($('#panel'),task=>researchMap.byTask.get(task));
+  const tabs=brief.installTaskChat(taskPanel,task=>researchMap.byTask.get(task));
   catalog.setPurchaseOpener(inspect);
+  catalog.setPurchaseSaved(async(saved,task)=>{
+    const current=researchMap.byTask.get(state.task);
+    if(!current&&mode!=='feed')return;
+    const editing=state.task===task&&current?.id===saved.id;
+    await refreshLinks();
+    if(editing&&state.task===task&&mode==='kanban'&&!researchMap.primary.has(task))closeTask();
+  });
   catalog.setPurchasesBoardOpener(openPurchases);
   installProcurementSettings({call,button,reload});
   // Kanzo rebuilds the sidebar on refresh. Keep built-in views next to the
@@ -733,9 +829,16 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   nav.setAttribute('aria-label','Доски');
   async function dropPurchase(source,destination){
     const result=await placePurchase(call,source,destination);
+    let message=result.kanzo_warning||'Карточка на доске «'+destination.name+'»';
+    if(destination.research&&result.created&&!result.kanzo_warning){
+      try{
+        const launch=await brief.startResearch(result);
+        message=launch.warning||'Проверку начал агент «'+launch.agent+'»';
+      }catch(e){message='Тендер в очереди. '+(e.message||String(e));}
+    }
     await refreshLinks();
     await loadBoard();
-    toast(result.kanzo_warning||'Закупка на доске «'+destination.name+'»');
+    toast(message);
   }
   const purchaseDragging=installPurchaseDrop(nav,labButton,state,(source,destination)=>{
     dropPurchase(source,destination)
@@ -785,5 +888,5 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   else if(globalThis.ZakazOpenResearch)show('kanban',true);
   else if(globalThis.ZakazOpenFeed ?? initial)show('kanban');
   else refreshLinks().catch(e=>toast(e.message));
-  return {leave,show};
+  return {leave,show,assign};
 }

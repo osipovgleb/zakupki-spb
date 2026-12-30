@@ -41,6 +41,10 @@ pub struct ResearchUpdate {
     pub risks: Option<String>,
     /// What to check next. Required until ready.
     pub next_action: Option<String>,
+    /// For a desktop lead's final intermediate step only. Exact saved agent name from agents.
+    /// Describe the specialist's work in next_action. Do not delegate a ready decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegate_to: Option<String>,
     /// Cumulative snapshot. Omission preserves the previous estimate.
     pub estimate: Option<Estimate>,
     /// IDs returned by notes_search that actually contributed to this step.
@@ -57,6 +61,9 @@ pub struct ProjectLink {
     pub id: String,
     /// Copy the exact project returned by kanzo_boards for a custom board.
     pub project: String,
+    /// Only for an explicit request to move the card off the research board.
+    #[serde(default)]
+    pub move_from_research: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

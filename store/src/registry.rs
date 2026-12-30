@@ -84,7 +84,12 @@ pub(super) fn save_file(db: &Connection, job: i64, bytes: Vec<u8>) -> Result<()>
 
 fn cached(db: &Connection, id: &str) -> Result<Value> {
     ensure!(valid_key(id), bad("Неверный ID закупки"));
-    let mut result = json!({"id":id});
+    let excluded = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM feed_exclusions WHERE purchase=?1)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )?;
+    let mut result = json!({"id":id,"excluded":excluded});
     for kind in ["summary", "detail", "offers"] {
         let row = db
             .query_row(
@@ -233,6 +238,7 @@ pub(super) fn command(db: &Connection, op: &str, data: Value) -> Result<Value> {
                 .query_row(
                     "SELECT json_object('job',seq,'id',purchase,'kind',kind,'remote_id',remote_id)
                 FROM registry_jobs WHERE pending=1 AND active=1 AND retry_at<=unixepoch()
+                AND purchase NOT IN (SELECT purchase FROM feed_exclusions)
                 ORDER BY (kind=?1) DESC,published DESC,seq LIMIT 1",
                     [data["prefer"].as_str()],
                     |r| r.get::<_, String>(0),
@@ -249,6 +255,7 @@ pub(super) fn command(db: &Connection, op: &str, data: Value) -> Result<Value> {
         "registry_progress" => {
             let rows=read_many(db,"SELECT json_object('kind',kind,'total',count(*),'ready',sum(pending=0),'failed',sum(error IS NOT NULL))
                 FROM registry_jobs WHERE active=1 AND (kind!='offers' OR offer_count>0)
+                AND purchase NOT IN (SELECT purchase FROM feed_exclusions)
                 AND purchase IN (SELECT json_extract(value,'$.id') FROM feed,json_each(feed.payload,'$.rows'))
                 GROUP BY kind",[])?;
             let version = db.query_row("SELECT coalesce(max(seq),0) FROM snapshots", [], |r| {
@@ -284,6 +291,48 @@ mod tests {
     }
     fn read(db: &mut Sqlite) -> Value {
         handle(db, "detail_cached", json!({"id":"97"})).unwrap()
+    }
+
+    #[test]
+    fn archive_pauses_details_bids_and_files_even_after_a_new_snapshot() {
+        let mut db = Sqlite::open(":memory:").unwrap();
+        let mut row = json!({"id":"97","status":"Подача оферт","offer_count":1});
+        record(&mut db, "summary", row.clone(), 1);
+        let feed = json!({"rows":[row],"total":1});
+        handle(&mut db, "feed_replace", feed.clone()).unwrap();
+        assert_eq!(next(&mut db, "offers")["id"], "97");
+        handle(&mut db, "feed_exclude", json!({"id":"97","excluded":true})).unwrap();
+        assert!(next(&mut db, "detail").is_null());
+        row["offer_count"] = json!(2);
+        record(&mut db, "summary", row.clone(), 2);
+        record(
+            &mut db,
+            "detail",
+            json!({"id":"97","files":[{"id":"99","name":"ТЗ"}]}),
+            3,
+        );
+        for kind in ["offers", "file", "detail"] {
+            assert!(next(&mut db, kind).is_null());
+        }
+        assert_eq!(read(&mut db)["excluded"], true);
+        handle(&mut db, "feed_replace", json!({"rows":[],"total":0})).unwrap();
+        assert_eq!(
+            handle(&mut db, "feed_read", json!({})).unwrap()["excluded"],
+            feed["rows"]
+        );
+        handle(&mut db, "feed_replace", json!({"rows":[row],"total":1})).unwrap();
+        assert_eq!(
+            handle(&mut db, "feed_read", json!({})).unwrap()["data"]["rows"],
+            json!([])
+        );
+        assert!(handle(&mut db, "feed_take", json!({"id":"97"})).is_err());
+        handle(&mut db, "feed_exclude", json!({"id":"97","excluded":false})).unwrap();
+        assert_eq!(
+            handle(&mut db, "feed_read", json!({})).unwrap()["data"]["rows"][0]["offer_count"],
+            2
+        );
+        assert_eq!(next(&mut db, "file")["kind"], "file");
+        assert_eq!(next(&mut db, "offers")["kind"], "offers");
     }
 
     #[test]

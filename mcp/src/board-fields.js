@@ -107,7 +107,7 @@ function installBoardFields(call){
         }catch(error){report(status,error);}
         finally{save.disabled=false;}
       };
-      pane.append(el('details',{class:'card-field-details'},el('summary',{},'Поля карточки'),form));
+      pane.append(el('section',{class:'card-field-details'},el('h4',{},'Поля карточки'),form));
     }catch(error){if(pane.isConnected)toast(error.message);}
   }
   function addSetting(board,{title,icon:art,standard}){

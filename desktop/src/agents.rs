@@ -1,5 +1,7 @@
 //! The native window owns the Codex stdio transport. Only threads opened by
 //! this application can be resumed. The web gateway never accepts shell commands.
+mod delegation;
+mod links;
 mod turn;
 use crate::{
     account::{self, Server},
@@ -10,6 +12,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
+    path::Path,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -19,6 +22,8 @@ use turn::Turn;
 struct Live {
     progress: String,
     helpers: usize,
+    assignment: Option<String>,
+    delegate: Option<String>,
     research: Option<Value>,
     partial: String,
     stop: bool,
@@ -124,6 +129,61 @@ fn check_selection(model: &Value, options: &Value) -> Result<()> {
     Ok(())
 }
 
+// A stdio server can trigger a macOS privacy prompt before the first model turn.
+// Inspect only the launch strings. Even resolving a symlink could touch the folder.
+fn needs_private_folder(server: &Value, home: &Path) -> bool {
+    let protected = |word: &str| {
+        let path = Path::new(word);
+        [
+            home,
+            Path::new("~"),
+            Path::new("$HOME"),
+            Path::new("${HOME}"),
+        ]
+        .into_iter()
+        .filter_map(|root| path.strip_prefix(root).ok())
+        .any(|relative| {
+            ["Documents", "Desktop", "Downloads"]
+                .iter()
+                .any(|dir| relative.starts_with(dir))
+        })
+    };
+    let Some(command) = server["command"].as_str() else {
+        return false;
+    };
+    std::iter::once(command)
+        .chain(server["cwd"].as_str())
+        .chain(
+            server["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .any(|arg| {
+            protected(arg)
+                || arg
+                    .split([' ', '\t', '\n', '"', '\'', '=', ';', ':'])
+                    .any(protected)
+        })
+}
+
+fn thread_servers(inherited: &Value, home: &Path, adapter: &Path) -> Value {
+    let mut servers = json!({"zakaz-spb":{"command":adapter,"args":["stdio"],"enabled":true}});
+    // Codex merges this table with personal settings. Omission alone still starts a server.
+    if let Some(entries) = inherited.as_object() {
+        for (name, server) in entries {
+            if name != "zakaz-spb"
+                && server["enabled"] != false
+                && needs_private_folder(server, home)
+            {
+                servers[name] = json!({"enabled":false});
+            }
+        }
+    }
+    servers
+}
+
 fn open_thread(
     server: &mut Server,
     resume: Option<&str>,
@@ -138,13 +198,16 @@ fn open_thread(
         "Проверьте папку Agents в данных приложения"
     );
     let adapter = services::binary("zakupki-mcp")?;
+    let home = std::env::home_dir().context("Нет домашней папки")?;
+    let settings = server.request(4, "config/read", json!({"cwd":cwd,"includeLayers":false}))?;
+    let servers = thread_servers(&settings["config"]["mcp_servers"], &home, &adapter);
     let subagents = allows_subagents(options);
     let mut params = json!({
         "cwd":cwd, "model":model,
         "sandbox": if full {"danger-full-access"}else{"workspace-write"},
-        "approvalPolicy":"on-request","approvalsReviewer":"user",
+        "approvalPolicy":"never",
         "config":{
-            "mcp_servers":{"zakaz-spb":{"command":adapter,"args":["stdio"],"enabled":true}},
+            "mcp_servers":servers,
             "web_search":"live",
             "features":{"multi_agent":subagents,"shell_tool":true,"unified_exec":true},
             "sandbox_workspace_write":{"network_access":true}
@@ -180,24 +243,11 @@ fn open_thread(
     Ok(id.to_owned())
 }
 
-fn approval(window: &tauri::WebviewWindow, request: &Value) -> Value {
-    let p = &request["params"];
+// Never elevate a background investigation or ask macOS for each tool call.
+fn approval(request: &Value) -> Value {
     let result = match request["method"].as_str().unwrap_or_default() {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            let action = p["command"].as_str().or_else(|| p["grantRoot"].as_str());
-            let accept = action.is_some_and(|text| {
-                !text.is_empty()
-                    && text.len() <= 1500
-                    && codex::confirm(
-                        window,
-                        &format!(
-                            "Разрешить это действие один раз?\n\n{text}\n\n{}",
-                            p["reason"].as_str().unwrap_or_default()
-                        ),
-                        "Разрешить",
-                    )
-            });
-            json!({"decision":if accept{"accept"}else{"decline"}})
+            json!({"decision":"decline"})
         }
         "item/permissions/requestApproval" => json!({"permissions":{},"scope":"turn"}),
         "mcpServer/elicitation/request" => json!({"action":"decline","content":null,"_meta":null}),
@@ -219,25 +269,19 @@ fn turn_request(thread: &str, prompt: &str, options: &Value) -> Value {
     json!({"id":6,"method":"turn/start","params":params})
 }
 
-fn run(
-    window: &tauri::WebviewWindow,
-    mut server: Server,
+fn exchange(
+    server: &mut Server,
     thread: &str,
-    prompt: &str,
-    compact: bool,
-    options: &Value,
-    requested: Option<u64>,
-) -> Result<()> {
+    owner: &str,
+    request: Value,
+    mut record: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<Turn> {
+    ensure!(!stopped(owner), "Работа остановлена.");
     let mut turn = Turn::default();
-    let request = if compact {
-        json!({"id":6,"method":"thread/compact/start","params":{"threadId":thread}})
-    } else {
-        turn_request(thread, prompt, options)
-    };
     server.write(request)?;
     let mut stopping = None;
     loop {
-        if stopping.is_none() && RUNNING.lock().unwrap().get(thread).is_some_and(|s| s.stop) {
+        if stopping.is_none() && stopped(owner) {
             if let Some(id) = &turn.id {
                 server.write(json!({"id":7,"method":"turn/interrupt","params":{"threadId":thread,"turnId":id}}))?;
                 stopping = Some(Instant::now());
@@ -253,12 +297,43 @@ fn run(
             continue;
         };
         if v.get("method").is_some() && v.get("id").is_some() {
-            server.write(approval(window, &v))?;
+            server.write(approval(&v))?;
             continue;
         }
-        if turn.event(thread, &v, |role, text| log(thread, role, text))? {
+        if turn.event(thread, &v, &mut record)? {
             break;
         }
+    }
+    ensure!(!stopped(owner), "Работа остановлена.");
+    Ok(turn)
+}
+
+fn stopped(thread: &str) -> bool {
+    RUNNING.lock().unwrap().get(thread).is_some_and(|s| s.stop)
+}
+
+fn run(
+    mut server: Server,
+    thread: &str,
+    prompt: &str,
+    compact: bool,
+    options: &Value,
+    requested: Option<u64>,
+    assignment: Option<delegation::Assignment>,
+) -> Result<()> {
+    let request = if compact {
+        json!({"id":6,"method":"thread/compact/start","params":{"threadId":thread}})
+    } else {
+        turn_request(thread, prompt, options)
+    };
+    let mut turn = exchange(&mut server, thread, thread, request, |role, text| {
+        log(thread, role, text)
+    })?;
+    if let Some(job) = assignment
+        && !turn.question
+        && let Some(final_turn) = job.complete(&mut server, thread, options)?
+    {
+        turn = final_turn;
     }
     if turn.compacted || compact {
         log(thread, "event", "Контекст сжат. История чата сохранена.")?;
@@ -284,6 +359,21 @@ fn run(
         )?;
     }
     Ok(())
+}
+
+fn submission_confirmation(op: &str, full: bool) -> Option<(&'static str, &'static str)> {
+    match op {
+        "compact" => Some((
+            "Сжать контекст в Codex? Сообщения останутся в локальной истории. Часть деталей модель может забыть.",
+            "Сжать",
+        )),
+        "scheduled" => None,
+        _ if full => Some((
+            "Дать агенту полный доступ к Mac на один запрос? Он сможет читать и менять файлы за пределами рабочей папки.",
+            "Дать полный доступ",
+        )),
+        _ => None,
+    }
 }
 
 pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> Result<Value> {
@@ -357,46 +447,16 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     } else {
         None
     };
-    let access = if full {
-        "Полный доступ к Mac на этот запрос. Агент сможет читать и менять файлы вне рабочей папки без отдельных запросов."
-    } else {
-        "Терминал и запись в рабочую папку. Для расширения доступа потребуется разрешение."
-    };
-    let delegation = if let Some(n) = requested {
-        format!("Запросить субагентов — {n}.")
-    } else if allows_subagents(&options) {
-        "Агент сам решит, нужны ли субагенты.".into()
-    } else {
-        "Без субагентов.".into()
-    };
-    let notice = if compact {
-        "Сжать контекст в Codex? Сообщения останутся в локальной истории. Часть деталей модель может забыть.".into()
-    } else {
-        format!(
-            "Отправить поручение в Codex · {model}?\n\n{}{}\n\nДоступ к данным закупок. {access} {delegation}",
-            text.chars().take(300).collect::<String>(),
-            if text.chars().count() > 300 {
-                "…"
-            } else {
-                ""
-            }
-        )
-    };
-    if !scheduled
-        && !codex::confirm(
-            window,
-            &notice,
-            if compact {
-                "Сжать"
-            } else if full {
-                "Дать полный доступ"
-            } else {
-                "Отправить"
-            },
-        )
+    if let Some((notice, label)) = submission_confirmation(op, full)
+        && !codex::confirm(window, notice, label)
     {
         return Ok(json!({"cancelled":true}));
     }
+    let assignment = if !compact && !scheduled && !full && data["solo"] != true {
+        delegation::Assignment::prepare(data, if new { data } else { &existing })?
+    } else {
+        None
+    };
     let id = open_thread(
         &mut server,
         existing["thread"].as_str(),
@@ -407,9 +467,17 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     {
         let mut running = RUNNING.lock().unwrap();
         ensure!(!running.contains_key(&id), "В чате уже выполняется запрос");
+        let assigned_id = assignment.as_ref().map(|a| a.id.clone());
+        if assigned_id.is_some() {
+            ensure!(
+                !running.values().any(|s| s.assignment == assigned_id),
+                "Агент уже исследует этот тендер."
+            );
+        }
         running.insert(
             id.clone(),
             Live {
+                assignment: assigned_id,
                 progress: if compact {
                     "Сжимаю контекст…"
                 } else {
@@ -434,7 +502,9 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
         RUNNING.lock().unwrap().remove(&id);
         return Err(e);
     }
-    let prompt = if let Some(n) = requested {
+    let prompt = if let Some(a) = &assignment {
+        a.prompt(text)
+    } else if let Some(n) = requested {
         format!(
             "{text}\n\nДля этого запроса запусти субагентов Codex в количестве {n}. Раздели независимые проверки. Сообщи, если это недоступно."
         )
@@ -450,7 +520,7 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
     let response = json!({"thread":id,"options":options});
     std::thread::spawn(move || {
         if let Err(error) = run(
-            &window, server, &thread, &prompt, compact, &options, requested,
+            server, &thread, &prompt, compact, &options, requested, assignment,
         ) {
             if !compact {
                 let _ = store(json!({"action":"finish","thread":thread,"phase":"error"}));
@@ -460,6 +530,9 @@ pub(crate) fn submit(window: &tauri::WebviewWindow, op: &str, data: &Value) -> R
             }
         }
         RUNNING.lock().unwrap().remove(&thread);
+        // WebKit can suspend the board's polling timer while the window is covered.
+        // Send no chat content. The board reads the latest state through the bridge.
+        let _ = window.eval("window.dispatchEvent(new Event('zakaz-agent-finished'))");
     });
     Ok(response)
 }
@@ -484,6 +557,7 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
                 if let Some(job) = row["thread"].as_str().and_then(|id| live.get(id)) {
                     row["progress"] = json!(job.progress);
                     row["helpers"] = json!(job.helpers);
+                    row["delegate"] = json!(job.delegate);
                     if row["task"].is_null() {
                         row["research"] = json!(job.research);
                     }
@@ -492,6 +566,8 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
             Ok(result)
         }
         "status" => account::status(),
+        "open_codex" => links::open_codex(&data),
+        "reveal_file" => links::reveal_file(&data),
         "login" => {
             account::login(window)?;
             account::status()
@@ -538,6 +614,61 @@ pub async fn agent_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thread_overrides_only_local_servers_starting_in_private_folders() {
+        let home = Path::new("/Users/test");
+        let adapter = Path::new("/Applications/Zakaz SPB.app/Contents/MacOS/zakupki-mcp");
+        let inherited = json!({
+            "shop":{"command":"node","args":["/Users/test/Documents/My Tools/cli.js"]},
+            "desktop":{"command":"~/Desktop/tool"},
+            "downloads":{"command":"node","cwd":"/Users/test/Downloads"},
+            "shell":{"command":"zsh","args":["-c","exec node \"$HOME/Documents/tool.js\""]},
+            "flag":{"command":"node","args":["--config=${HOME}/Documents/app.json"]},
+            "ordinary":{"command":"node","args":["/Users/test/Documents-backup/index.js"]},
+            "remote":{"url":"https://example.org/Documents"},
+            "off":{"command":"~/Desktop/tool","enabled":false},
+            "zakaz-spb":{"command":"/Users/test/Documents/old"}
+        });
+        let overrides = thread_servers(&inherited, home, adapter);
+        for name in ["shop", "desktop", "downloads", "shell", "flag"] {
+            assert_eq!(overrides[name], json!({"enabled":false}), "{name}");
+        }
+        for name in ["ordinary", "remote", "off"] {
+            assert!(overrides.get(name).is_none(), "{name}");
+        }
+        assert_eq!(overrides["zakaz-spb"]["command"], json!(adapter));
+        let clean = thread_servers(&Value::Null, home, adapter);
+        assert_eq!(
+            clean,
+            json!({"zakaz-spb":{"command":adapter,"args":["stdio"],"enabled":true}})
+        );
+    }
+
+    #[test]
+    fn direct_requests_only_confirm_extra_access() {
+        for op in ["start", "send"] {
+            assert_eq!(submission_confirmation(op, false), None);
+            assert_eq!(
+                submission_confirmation(op, true).unwrap().1,
+                "Дать полный доступ"
+            );
+        }
+        assert_eq!(submission_confirmation("scheduled", false), None);
+        assert_eq!(
+            submission_confirmation("compact", false).unwrap().1,
+            "Сжать"
+        );
+        for method in [
+            "item/fileChange/requestApproval",
+            "item/commandExecution/requestApproval",
+        ] {
+            assert_eq!(
+                approval(&json!({"method":method,"id":12}))["result"]["decision"],
+                "decline"
+            );
+        }
+    }
+
     #[test]
     fn document_access_covers_registry_and_workspace_files() {
         assert!(

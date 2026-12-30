@@ -33,8 +33,8 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 .note-drawer-body .note-links .team-link{margin-left:auto;color:var(--link);padding:4px 7px}
 .note-drawer-title{margin:0;font-size:16px;font-weight:600}
 #panel .note-drawer-body[hidden],#panel .note-drawer-title[hidden],
-#panel.note-drawer>:is(.body:not(.note-drawer-body),.task-agent-chat),
-#panel.note-drawer .top :is(#p-key,#p-project,#p-delete){display:none}
+#panel.note-drawer>:is(.body:not(.note-drawer-body),.task-agent-chat,.task-section),
+#panel.note-drawer .top :is(#p-key,.task-tabs,#p-project,#p-delete){display:none}
 .note-drawer-body form{display:grid;gap:14px}
 .note-drawer-body .field{min-width:0;max-width:100%;color:var(--text)}
 .note-drawer-body textarea{width:100%;resize:vertical}
@@ -57,6 +57,11 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 .card.team-agent .title{overflow-wrap:anywhere}
 .card.team-agent .team-line{margin-top:auto;padding-top:10px;border-top:1px solid var(--border)}
 .team-agent .team-line .btn{flex:1}
+.agent-portrait{position:relative}
+.agent-portrait .agent-star{position:absolute;top:9px;left:9px;z-index:2;display:grid;place-items:center;width:28px;height:28px;padding:0;border-radius:50%;color:var(--muted);background:var(--card)}
+.agent-star svg{width:16px;height:16px}
+.agent-star[aria-pressed=true] svg{fill:currentColor;color:var(--accent)}
+.agent-portrait .agent-star:is(:hover,:focus-visible){color:var(--text);background:var(--active)}
 .agent-stage{display:flex;justify-content:center;align-items:center;background:var(--col);border-radius:10px;position:relative;height:155px}
 .agent-stage::before{content:'';position:absolute;bottom:13px;border-radius:50%;width:78px;height:10px;background:color-mix(in srgb,var(--text) 13%,transparent);filter:blur(4px)}
 .agent-model{height:150px;width:150px;z-index:1}
@@ -71,6 +76,11 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
 .team-crew.running small{color:var(--link)}
 .agent-face{width:29px;height:29px;border:1px solid var(--card);border-radius:50%;background:var(--field)}
 .agent-face+.agent-face{margin-left:-7px}
+.team-crew.running .agent-face{width:34px;height:34px}
+@media(prefers-reduced-motion:no-preference){
+  .team-crew.running .mascot-fallback{animation:agent-working 1.8s ease-in-out infinite}
+  @keyframes agent-working{0%,100%{transform:translateY(1px)}50%{transform:translateY(-2px)}}
+}
 .knowledge-scroll>.btn{margin-top:12px}
 #team-page .knowledge-scroll>.btn[hidden]{display:none}
 .knowledge-status:empty{display:none}

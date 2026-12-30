@@ -59,8 +59,7 @@ function installAgents({call,dialog,body,open,msg}){
     const count=el('input',{class:'field',type:'number',min:1,step:1,required:true,placeholder:'Сколько?','aria-label':'Число субагентов'});
     const full=el('input',{type:'checkbox'});
     const fullLabel=settingToggle('Полный доступ к Mac на этот запрос',full);
-    const details=el('details',{},el('summary',{},'Доступ к Mac'),fullLabel);
-    const panel=el('div',{class:'agent-options'},el('div',{class:'delegation'},field('Субагенты',mode),count),details);
+    const panel=el('div',{class:'agent-options'},el('div',{class:'delegation'},field('Субагенты',mode),count),fullLabel);
     mode.onchange=()=>count.hidden=mode.value!=='count';
     function apply(model){
       const enabled=model?.subagents!==false;
@@ -147,20 +146,6 @@ function installAgents({call,dialog,body,open,msg}){
     }
     await load();
   }
-  function messageBody(m){
-    if(m.role==='user'&&m.text.length>480){
-      return el('details',{},el('summary',{},m.text.split('\n')[0].slice(0,140)+'…'),el('div',{},m.text));
-    }
-    if(m.role!=='assistant')return el('div',{},m.text);
-    const node=el('div',{});
-    let cursor=0;
-    for(const match of m.text.matchAll(/\[([^\]\n]+)\]\((https?:\/\/[^\s()]+)\)/gi)){
-      node.append(m.text.slice(cursor,match.index),el('a',{href:match[2],target:'_blank',rel:'noopener noreferrer'},match[1]));
-      cursor=match.index+match[0].length;
-    }
-    node.append(m.text.slice(cursor));
-    return node;
-  }
   const chatDrafts=new Map();
   function openConversation(session,back){
     if(session.task>0&&brief.openTaskChat){
@@ -183,8 +168,16 @@ function installAgents({call,dialog,body,open,msg}){
       if(input.value)chatDrafts.set(thread,input.value);
       else chatDrafts.delete(thread);
     };
-    const access=inline?null:switches();
+    const access=inline||session.task?null:switches();
     const send=button('Отправить',()=>submit(input.value.trim()==='/compact'?'compact':'send'),'btn primary');
+    async function navigate(op,params){
+      if(inline)failure.textContent='';else msg('');
+      try{await invoke(op,params);}catch(e){showError(e);}
+    }
+    const reveal=url=>navigate('reveal_file',{url});
+    const codex=button('Открыть в Codex',()=>navigate('open_codex',{thread}),'btn chat-codex');
+    codex.title='Открыть этот диалог в Codex';
+    codex.append(el('span',{'aria-hidden':true},'↗'));
     const compact=button('Сжать контекст',()=>submit('compact'));
     compact.title='Команда /compact. История в приложении останется полной.';
     const stop=button('Остановить',()=>submit('stop'));
@@ -195,8 +188,8 @@ function installAgents({call,dialog,body,open,msg}){
       catch(e){report(pane,e);}finally{login.disabled=false;}
     });
     login.hidden=stop.hidden=older.hidden=true;
-    const next=inline?el('div',{class:'task-chat-composer'},input,actions(send,stop)):
-      el('div',{},input,access.panel,actions(send,compact,stop,login,back?button('К исследованию',back):null,button('Все чаты',()=>chats())));
+    const next=inline?el('div',{class:'task-chat-composer'},input,actions(codex,send,stop)):
+      el('div',{},input,access?.panel,actions(codex,send,stop,compact,login,back?button('К исследованию',back):null,button('Все чаты',()=>chats())));
     if(!inline)pane.append(el('p',{},[describe(session),session.task?'Задача №'+session.task:''].filter(Boolean).join(' · ')));
     pane.append(older,output,progress);
     if(inline)pane.append(failure);
@@ -220,7 +213,7 @@ function installAgents({call,dialog,body,open,msg}){
       if(inline)failure.textContent='';else msg('');
       clearTimeout(timer);serial++;
       try{
-        const result=await invoke(op,{thread,prompt:input.value.trim(),...(op==='send'?access?.values():{})});
+        const result=await invoke(op,{thread,prompt:input.value.trim(),...(op==='send'?{...access?.values(),researchId:session.researchId}:{})});
         if(!result.cancelled){
           if(op==='send'||input.value.trim()==='/compact'){input.value='';if(inline)chatDrafts.delete(thread);}
           if(access&&op!=='stop')access.full.checked=false;
@@ -228,20 +221,22 @@ function installAgents({call,dialog,body,open,msg}){
       }catch(e){showError(e);}
       finally{busy=false;controls();update();}
     }
+    const visible=()=>active()&&(!inline||!pane.parentElement.hidden);
     async function update(previous=false){
-      if(!active()||busy)return;
+      if(!visible()||busy)return;
       const seq=++serial;
       clearTimeout(timer);
       try{
         const result=await invoke('show',{thread,before:previous?oldest:null});
-        if(!active()||seq!==serial)return;
+        if(!visible()||seq!==serial)return;
         const height=output.scrollHeight;
         const atEnd=height-output.scrollTop-output.clientHeight<48;
+        const initial=oldest==null;
         const entries=result.messages.filter(m=>!seen.has(m.seq));
         const elements=entries.map(m=>{
           seen.add(m.seq);
           const label={user:'Вы',assistant:session.agent,event:'',error:'Не удалось завершить запрос'}[m.role];
-          return el('div',{class:'chat-line '+m.role},label?el('strong',{},label):null,messageBody(m));
+          return el('div',{class:'chat-line '+m.role},label?el('strong',{},label):null,chatMessageBody(m,reveal));
         });
         if(previous||oldest==null){
           oldest=result.messages[0]?.seq??oldest;
@@ -256,8 +251,15 @@ function installAgents({call,dialog,body,open,msg}){
             if(element.classList.contains('event')&&element.textContent.startsWith('Запущено субагентов')&&last?.classList.contains('event')&&last.textContent.startsWith('Запущено субагентов'))last.remove();
             output.append(element);
           }
-          if(result.partial){partial=el('div',{class:'chat-line'},result.partial);output.append(partial);}
-          if(atEnd)output.scrollTop=output.scrollHeight;
+          if(result.partial){
+            partial=el('div',{class:'chat-line assistant'},chatMessageBody({role:'assistant',text:result.partial},reveal));
+            output.append(partial);
+          }
+          // When revisiting a long report, start at its recommendation.
+          const last=output.lastElementChild;
+          if(initial&&!result.running&&last?.classList.contains('assistant')&&last.offsetHeight>output.clientHeight){
+            output.scrollTop+=last.getBoundingClientRect().top-output.getBoundingClientRect().top;
+          }else if(atEnd&&(initial||entries.length||result.partial))output.scrollTop=output.scrollHeight;
         }
         running=!!result.running;
         progress.textContent=running?result.progress||'Агент работает…':'';
@@ -272,24 +274,36 @@ function installAgents({call,dialog,body,open,msg}){
     }
     if(!inline)invoke('status').then(state=>{
       login.hidden=state.signedIn;
-      access.apply(state.models?.find(model=>model.id===session.model));
+      access?.apply(state.models?.find(model=>model.id===session.model));
     }).catch(e=>report(pane,e));
     send.disabled=compact.disabled=true;update();
+    return update;
   }
   function installTaskChat(panel,recordFor) {
-    if(!brief.chats)return;
-    const host=el('section',{class:'task-agent-chat',hidden:true,'aria-label':'Чат с агентом'});
-    panel.append(host);
+    const host=el('section',{class:'task-agent-chat',hidden:true});
+    const tabs=taskTabs(panel,host);
+    if(!brief.chats)return tabs;
     let task=null,thread=null,poll;
     let selection=0,requested=null;
     function sync() {
       const next=panel.classList.contains('shown')&&state.on==='local'&&state.task>0?state.task:null;
       if(next!==task){
-        if(requested?.task!==next)requested=null;
+        requested=null;
         task=next;thread=null;selection++;
-        clearTimeout(poll);host.hidden=true;host.replaceChildren();
+        clearTimeout(poll);tabs.reset();
         if(task)load(task,selection);
       }
+    }
+    function mount(chat,record){
+      if(thread===chat.thread)return;
+      thread=chat.thread;
+      const pane=el('div',{});
+      host.replaceChildren(pane);
+      let refresh;
+      tabs.connect(()=>{
+        if(refresh)refresh();
+        else refresh=conversation({...chat,researchId:record?.id},null,pane);
+      });
     }
     async function load(id,version) {
       try{
@@ -298,32 +312,33 @@ function installAgents({call,dialog,body,open,msg}){
         const record=recordFor(id);
         const matches=chats.filter(c=>c.task===id||record?.links?.some(link=>link.task===c.task)||
           record&&c.research?.id===record.id);
-        const preferred=requested?.task===id?requested:null;
-        const chat=preferred||matches.find(c=>c.phase==='working')||
+        const chat=requested||matches.find(c=>c.phase==='working')||
           matches.find(c=>c.thread===thread)||matches[0];
-        if(!chat||thread===chat.thread)return;
-        thread=chat.thread;
-        const pane=el('div',{});
-        host.replaceChildren(pane);host.hidden=false;
-        conversation(chat,null,pane);
+        if(chat)mount(chat,record);
       }catch{}
       finally{if(version===selection)poll=setTimeout(()=>load(id,version),4000);}
     }
     const observer=new MutationObserver(sync);
     observer.observe(panel,{attributes:true,attributeFilter:['aria-hidden']});
     observer.observe($('#p-key'),{childList:true});
-    brief.openTaskChat=(id,chat)=>{
+    brief.openTaskChat=async(id,chat)=>{
+      if(task!==id)await openTask(id);
+      sync();
+      if(task!==id)return;
       requested={...chat,task:id};
-      const same=task===id;
-      return openTask(id).then(()=>{
-        if(same&&task===id){
-          clearTimeout(poll);
-          const version=++selection;
-          load(id,version);
-        }
-      });
+      mount(requested,recordFor(id));
+      tabs.open();
     };
     sync();
+    return tabs;
+  }
+  async function started(record,thread){
+    try{
+      const saved=await call('research_started',{id:record.id,thread});
+      return {record:saved,warning:saved.kanzo_warning};
+    }catch(e){
+      return {warning:'Чат создан. Не удалось обновить этап на доске. '+error(e)};
+    }
   }
   async function brief(options={}){
     const {task,item,back,schedule}=options;
@@ -341,19 +356,14 @@ function installAgents({call,dialog,body,open,msg}){
       }
       const chosen=el('select',{class:'field','aria-label':'Агент'});
       agents.forEach((a,i)=>chosen.add(new Option(a.name,String(i))));
-      const selected=agents.findIndex(a=>a.name===requested);
+      const selected=agents.findIndex(a=>requested?a.name===requested:a.main);
       if(selected<0&&(agents.length>1||requested)){
         chosen.add(new Option('Выберите агента',''),0);
         chosen.options[0].disabled=true;
         chosen.selectedIndex=0;
       }else chosen.selectedIndex=Math.max(0,selected);
-      const access=switches();
       const input=text(options.draft??(task||item?'Стоит ли участвовать? Дай рекомендацию с обоснованием по срокам, расходам и рискам. Карточку пока не меняй.':''),4,'Опишите задачу и укажите, какие данные проверить.');
       input.classList.add('brief-task');
-      const picker=modelPicker(pane,()=>{
-        access.apply(picker.selected());
-        sync();
-      });
       const plan=schedule?planFields(schedule):null;
       const run=button(schedule?'Сохранить расписание':'Запустить агента',async()=>{
         if(run.disabled)return;
@@ -361,51 +371,41 @@ function installAgents({call,dialog,body,open,msg}){
         const request=input.value.trim();
         busy=true;sync();msg('');
         try{
-          const choice=picker.values(),model=choice.model;
-          const prompt=assignment({agent:snapshot,task,item,request,plan:options.plan,
-            solo:access.mode.value==='off',server:location.port==='18787'?'zakaz-spb':'zakupki_spb'});
-          const data={prompt,model,request,options:choice.options,agent:snapshot.name,revision:snapshot.revision,task:task||null};
-          const launch=schedule?plan.values():access.values();
-          await read(snapshot);
+          const launch=schedule?plan.values():{full:false,researchId:options.record?.id};
+          const data=await configuredRequest(await read(snapshot),{task,item,request,plan:options.plan},invoke);
           if(!current(pane))return;
           const reply=await invoke(schedule?'schedule_save':'start',{...data,...launch});
           if(reply.cancelled)return;
           if(schedule){if(current(pane))schedules();return;}
-          if(current(pane))await openConversation({thread:reply.thread,agent:snapshot.name,model,task,options:reply.options},options.research?back:null);
+          if(options.record?.phase==='queued'){
+            const {warning}=await started(options.record,reply.thread);
+            if(warning)toast(warning);
+          }
+          if(current(pane))await openConversation({thread:reply.thread,agent:snapshot.name,model:data.model,task,options:reply.options},options.research?back:null);
           else toast('Агент запущен. Ход работы виден в «Агентах».');
         }catch(e){report(pane,e);}
         finally{busy=false;if(current(pane))sync();}
       },'btn primary');
-      let agent=null,busy=false,seq=0;
+      let agent=null,busy=false;
       const sync=()=>{
-        run.disabled=!native||busy||!agent||!picker.valid()||!input.value.trim();
+        run.disabled=!native||busy||!agent||!input.value.trim();
         chosen.disabled=input.disabled=busy;
       };
-      chosen.onchange=async()=>{
-        const id=++seq;
-        agent=null;sync();msg('');
-        try{
-          if(!chosen.value)return;
-          const a=await read(agents[Number(chosen.value)]);
-          if(seq!==id||!current(pane))return;
-          agent=a;
-          picker.set(schedule?.agent===a.name?{...a,model:schedule.model,options:schedule.options}:a);
-          access.apply(picker.selected());
-          sync();
-        }catch(e){if(seq===id)report(pane,e);}
+      chosen.onchange=()=>{
+        agent=chosen.value?agents[Number(chosen.value)]:null;
+        sync();msg('');
       };
       input.oninput=()=>{fit(input);sync();};
       const title=item?.title||options.title;
       pane.replaceChildren(...[
         title&&el('strong',{class:'brief-title'},title),
-        field('Агент',chosen),field('Что сделать',input),plan?.node,native&&picker.node,native&&!schedule&&access.panel,
+        field('Агент',chosen),field('Что сделать',input),plan?.node,
         el('div',{class:'row brief-actions'},back?button('К результатам',back):null,native&&task?button('Чаты задачи',()=>chats(task)):null,
           schedule?button('К расписаниям',schedules):null,run)
       ].filter(Boolean));
       fit(input);
       chosen.focus({preventScroll:true});
-      sync();
-      if(native){chosen.onchange();picker.load();}
+      chosen.onchange();
     }catch(e){report(pane,e);}
   }
   if(native)installDataSettings({invoke,button,error});
@@ -414,11 +414,12 @@ function installAgents({call,dialog,body,open,msg}){
   brief.conversation=openConversation;
   brief.installTaskChat=installTaskChat;
   brief.available=available;
+  brief.startResearch=record=>startTenderResearch(record,{available,read,invoke:native?invoke:null,started});
   brief.describe=describe;
   brief.edit=agent=>edit(agent||newAgent(),directory);
   brief.schedules=native?schedules:null;
   brief.personal=native?invoke:call;
-  brief.reply=native?(chat,request)=>invoke('send',{thread:chat.thread,prompt:request}):null;
+  brief.reply=native?(chat,request,researchId)=>invoke('send',{thread:chat.thread,prompt:request,researchId}):null;
   brief.teamButton=button('Агенты',directory,'ghost');
   brief.teamButton.prepend(icon('human'));
   brief.teamButton.title='Агенты';

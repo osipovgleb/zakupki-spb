@@ -1,5 +1,5 @@
 // The drawer reads local snapshots. Only the explicit check goes to the registry.
-function installRegistryDrawer({call,root,container,button,link,money,at,local,save}){
+function installRegistryDrawer({call,root,container,button,link,money,at,local,save,archive}){
   const heading=el('span',{id:'registry-heading',class:'key'});
   const message=el('div',{role:'status',class:'registry-message'});
   const content=el('div',{class:'registry-content'});
@@ -15,7 +15,6 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
   let row=null,request=0,loading=false,previous='';
   const note=s=>el('div',{class:'registry-note'},s);
   const block=(title,...nodes)=>el('section',{class:'section'},el('h3',{},title),...nodes);
-  const fold=(title,...nodes)=>el('details',{},el('summary',{},title),...nodes);
   const fields=list=>el('dl',{},...list.filter(f=>f.value).map(f=>[el('dt',{},f.label),el('dd',{},f.value)]));
   const time=s=>new Date(s).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})+' МСК';
   function mark(id){
@@ -34,7 +33,10 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
     heading.textContent='Закупка № '+item.number;
     message.textContent='Читаем локальную копию…';
     content.replaceChildren(summary(item));
-    footer.replaceChildren(button('Сохранить на доску',()=>save(item)),link('В реестре ↗',item.detail_url));
+    check.hidden=!!item.excluded;
+    footer.replaceChildren(archive(item));
+    if(!item.excluded)footer.append(button('Сохранить на доску',()=>save(item)));
+    footer.append(link('В реестре ↗',item.detail_url));
     drawer.inert=false;drawer.classList.add('shown');
     mark(item.id);scroll.scrollTop=0;dismiss.focus({preventScroll:true});
     read(false);
@@ -52,12 +54,12 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
     return el('li',{},el('div',{class:'registry-line'},el('span',{},item.name),item.sum!=null?el('strong',{},money(item.sum)):null),
       note(item.sum==null?'Количество не определено · '+money(item.unit_price)+' за '+item.unit:item.quantity+' '+item.unit+' × '+money(item.unit_price)),
       item.restrictions.length?el('div',{class:'urgent'},'Национальный режим · '+item.restrictions.join(' ')):null,
-      codes.length||specs.length?fold(specs.length?'Характеристики и коды':'Коды позиции',
+      codes.length||specs.length?block(specs.length?'Характеристики и коды':'Коды позиции',
         ...specs.map(s=>el('p',{},s)),fields(codes)):null);
   }
   function documentLine(file){
     const saved=Number.isSafeInteger(file.local_id);
-    const status=saved?Math.ceil(file.size_bytes/1024).toLocaleString('ru-RU')+' КБ · Сохранён':file.error||'В очереди на загрузку';
+    const status=saved?Math.ceil(file.size_bytes/1024).toLocaleString('ru-RU')+' КБ · Сохранён':row.excluded?'Загрузка приостановлена':file.error||'В очереди на загрузку';
     return el('li',{},saved?link(file.name,location.origin+'/registry/files/'+file.local_id):el('span',{},file.name),
       note([file.title,status].filter(Boolean).join(' · ')),!saved?link('Оригинал ↗',file.url):null);
   }
@@ -74,30 +76,24 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
         parts.push(block('Как определяется объём',note('В реестре указаны цены за единицу. Состав услуги и плановое количество могут быть в ТЗ, спецификации или расчёте цены. Условия заказа и приёмки смотрите в проекте контракта.')));
       }
       const items=el('ol',{},...d.items.map(itemLine));
-      if(d.items.length>5){
-        const rest=Array.from(items.children).slice(5);
-        parts.push(block('Состав закупки · '+d.items.length,items,
-          fold('Ещё '+rest.length+' позиций',el('ol',{start:6},...rest))));
-      }else parts.push(block('Состав закупки · '+d.items.length,items));
+      parts.push(block('Состав закупки · '+d.items.length,items));
       if(d.files.length)parts.push(block('Документы · '+d.files.length,el('ul',{},...d.files.map(documentLine))));
-      for(const section of d.sections||[])parts.push(fold(section.title,fields(section.fields)));
+      for(const section of d.sections||[])parts.push(block(section.title,fields(section.fields)));
     }
     const bids=data.offers;
     if(bids){
       const changed=bids.offers_on_page!==row.offer_count;
       const label='Оферты · '+bids.offers_on_page+(bids.lowest_on_page?' · от '+money(bids.lowest_on_page):'');
       if(changed)parts.push(note('На странице оферт '+bids.offers_on_page+', в ленте '+(row.offer_count??'число неизвестно')+'.'));
-      const offers=bids.offers.map(o=>fold(money(o.price)+' · '+local(at(o.submitted),true),
+      const offers=bids.offers.map(o=>block(money(o.price)+' · '+local(at(o.submitted),true),
         ...o.items.map(i=>el('p',{},i.item+' · '+i.product+' · '+i.quantity+' · '+money(i.sum_with_vat)))));
-      parts.push(fold(label,note('Проверено '+time(data.sync?.offers?.checked_at||bids.observed_at)),...offers));
+      parts.push(block(label,note('Проверено '+time(data.sync?.offers?.checked_at||bids.observed_at)),...offers));
     }
-    if(data.sync?.offers?.pending)parts.push(note(data.sync.offers.error||'Оферты загружаются в фоне.'));
-    const opened=Array.from(content.querySelectorAll('details'),n=>n.open);
+    if(!row.excluded&&data.sync?.offers?.pending)parts.push(note(data.sync.offers.error||'Оферты загружаются в фоне.'));
     content.replaceChildren(...parts);
-    content.querySelectorAll('details').forEach((node,i)=>node.open=!!opened[i]);
   }
   async function read(manual){
-    if(!row||loading)return;
+    if(!row||loading||manual&&row.excluded)return;
     const seq=++request;
     loading=true;check.disabled=true;
     if(manual){check.textContent='Проверяем…';message.textContent='Сверяем с реестром…';}
@@ -110,7 +106,8 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
       if(!manual&&hash===previous)return;
       const text=[];
       if(sync?.checked_at)text.push('Проверено '+time(sync.checked_at));
-      if(sync?.error)text.push(sync.error+' Повторим автоматически.');
+      if(row.excluded)text.push('В архиве. Проверка изменений приостановлена.');
+      else if(sync?.error)text.push(sync.error+' Повторим автоматически.');
       else if(!sync?.checked_at)text.push('Полная карточка в очереди. Данные появятся автоматически.');
       if(manual)text.push(data.changes.length?'Обновлено · '+data.changes.join(', '):data.warning?'Сведения о закупке без изменений':'Изменений нет');
       if(data.warning)text.push(data.warning);
@@ -122,5 +119,5 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
       if(seq===request){loading=false;check.disabled=false;check.textContent='Проверить изменения';}
     }
   }
-  return {id:()=>row?.id,show,close,poll:()=>read(false)};
+  return {id:()=>row?.id,show,close,poll:()=>{if(!row?.excluded)read(false);}};
 }

@@ -10,8 +10,9 @@ fn agent_instructions_are_private_and_revision_checked() {
     assert!(handle(&mut db, "agent_save", agent).is_err());
     assert!(handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":2})).is_err());
     let list = handle(&mut db, "agents", json!({})).unwrap();
-    assert_eq!(list["items"][0]["name"], "Эксперт");
-    assert!(list["items"][0].get("prompt").is_none());
+    let items = list["items"].as_array().unwrap();
+    assert!(items.iter().any(|a| a["name"] == "Эксперт"));
+    assert!(items.iter().all(|a| a.get("prompt").is_none()));
     let read = handle(&mut db, "agent_get", json!({"name":"Эксперт","revision":1})).unwrap();
     assert_eq!(read, saved);
     assert_eq!(read["options"], json!({"effort":"high","speed":""}));
@@ -131,4 +132,56 @@ fn work_board_moves_are_versioned_and_chat_state_is_private() {
         assert_eq!(public["moves"][0]["state"], "pass");
         assert!(!public.to_string().contains("Private"));
     }
+}
+
+#[test]
+fn star_selects_one_saved_agent_and_survives_edits_and_restart() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("zakaz-star-{}.sqlite", std::process::id()));
+    let mut db = sqlite::Sqlite::open(path.to_str().unwrap())?;
+    let list = handle(&mut db, "agents", json!({}))?;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["name"], "Главный");
+    assert_eq!(list["items"][0]["main"], true);
+    let main = json!({"name":"Главный","revision":1,"prompt":"Мои инструкции","model":"old"});
+    let saved = handle(&mut db, "agent_save", main)?;
+    db.0.execute("DROP TABLE main_agent", [])?;
+    drop(db);
+    let mut db = sqlite::Sqlite::open(path.to_str().unwrap())?;
+    assert_eq!(
+        handle(&mut db, "agent_get", json!({"name":"Главный"}))?,
+        saved
+    );
+    let other =
+        json!({"name":"Эксперт","revision":0,"prompt":"Проверь ТЗ","options":{"effort":"high"}});
+    let mut other = handle(&mut db, "agent_save", other)?;
+    for key in [
+        json!({"name":"Эксперт","revision":0}),
+        json!({"name":"Нет","revision":1}),
+    ] {
+        assert!(handle(&mut db, "agent_main", key).is_err());
+    }
+    handle(
+        &mut db,
+        "agent_main",
+        json!({"name":"Эксперт","revision":1}),
+    )?;
+    other["prompt"] = json!("Новые инструкции");
+    handle(&mut db, "agent_save", other)?;
+    drop(db);
+    let mut db = sqlite::Sqlite::open(path.to_str().unwrap())?;
+    let list = handle(&mut db, "agents", json!({}))?;
+    let selected: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["main"] == true)
+        .collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0]["name"], "Эксперт");
+    assert_eq!(selected[0]["options"]["effort"], "high");
+    assert_eq!(selected[0]["revision"], 2);
+    assert!(selected[0].get("prompt").is_none());
+    drop(db);
+    std::fs::remove_file(path)?;
+    Ok(())
 }

@@ -60,10 +60,27 @@ body:has(main.show-radar) #nav a.active:not(:hover){background:transparent}
 .feed-row[draggable=true],#catalog .result[draggable=true]{cursor:grab}
 .feed-table .feed-row .btn{font-size:14px;line-height:1.5;max-width:100%;white-space:normal}
 .feed-table .tracked{color:var(--link)}
+#radar :is(.feed-archive,.feed-restore){display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+#radar .feed-archive[aria-pressed=true]{background:var(--text);color:var(--bg)}
+#radar .feed-archive>span:last-child{font-variant-numeric:tabular-nums;opacity:.75}
+#radar :is(.feed-archive,.feed-restore,.feed-exclude) svg{height:16px;width:16px}
+#radar .feed-exclude{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;border-radius:50%;color:var(--muted);vertical-align:middle;margin-left:4px}
+#radar .feed-exclude:is(:hover,:focus-visible){color:var(--text);background:var(--field)}
+.feed-table .feed-phase .btn:not(.feed-restore){max-width:calc(100% - 32px);padding-inline:9px}
+.feed-table .feed-owner{display:block;font-size:11px;color:var(--muted);margin-top:4px}
+.study-summary .study-source{margin-bottom:10px;line-height:1.5}
+.study-summary .study-activity{margin-block:3px;color:var(--muted)}
 .feed-title{font-weight:500;text-align:left;color:inherit;font-size:14px;line-height:1.45;padding:0;overflow-wrap:anywhere;border:none;background:none}
 .feed-title:hover{text-decoration:underline;text-underline-offset:3px}
 .feed-sub,.r-next,.radar-detail small{color:var(--muted);font-size:12px;line-height:1.5;display:block;margin-top:4px;overflow-wrap:anywhere}
-.r-next,.r-risk{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.r-next,.r-risk,.r-summary{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.r-summary{font-size:13px;font-weight:500;margin-top:8px;overflow-wrap:anywhere}
+.study-summary{font-size:13px;overflow-wrap:anywhere}
+.study-summary .study-kicker,.study-summary dt{color:var(--muted)}
+.study-summary strong{display:block;font-size:14px;font-weight:600;margin-top:3px}
+.study-summary dl{display:grid;grid-template-columns:72px minmax(0,1fr);gap:4px 8px;margin:8px 0 0}
+.study-summary dd{margin:0}
+#panel.purchase-task.has-task-chat #task-tools{display:none}
 #radar .urgent,#purchase-dialog .urgent,.r-risk{color:var(--waits)}
 .r-risk{font-size:12px;margin-top:8px}
 .radar-more{display:block;margin:16px auto}
@@ -140,12 +157,19 @@ body:has(main.show-research) #nav a.active:not(:hover){background:transparent}
 .card .research-meta small,.card .radar-math small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .card .radar-math small{display:block;margin-top:3px}
 .card .research-phase{border:0;padding-block:3px;white-space:nowrap}
-:[data-stage=bid] .phase-dot,[data-stage=submitted] .phase-dot,[data-stage=executing] .phase-dot{border-color:var(--link)}
+[data-stage=bid] .phase-dot,[data-stage=submitted] .phase-dot,[data-stage=executing] .phase-dot{border-color:var(--link)}
 [data-stage=won] .phase-dot,[data-stage=completed] .phase-dot{border-color:#15956a}
 #panel .research-drawer-details[hidden]{display:none}
-.research-drawer-details>summary{cursor:pointer;font-size:13px;color:var(--muted)}
-.research-drawer-details>summary:is(:focus-visible,:hover){color:var(--text)}
-.research-drawer-details .radar-detail{margin-top:12px}
+.props>.study-controls{display:contents}
+.study-controls :is(.purchase-placements,.entity-actions,span){min-width:0;max-width:100%}
+.study-controls .entity-actions{margin:0;gap:6px}
+.study-controls .entity-actions+.entity-actions{margin-top:6px}
+.study-controls select.field{max-width:100%;min-width:0;text-overflow:ellipsis;color:var(--text)}
+.study-controls .btn{padding:4px 12px}
+#panel .board-field-editor label{display:grid;grid-template-columns:96px minmax(0,1fr);align-items:center;gap:12px;margin-top:8px;color:var(--muted)}
+#panel .board-field-editor .field{color:var(--text)}
+.journal-note a{color:var(--link);text-underline-offset:2px}
+.journal-note{line-height:1.55}
 .research-drawer-details :is(h4,p){margin:8px 0;overflow-wrap:anywhere}
 .card .urgent{color:var(--waits)}
 @media(min-width:701px){
@@ -159,4 +183,4 @@ body:has(main.show-research) #nav a.active:not(:hover){background:transparent}
 #panel.purchase-task #p-delete,
 #panel.purchase-task #p-project,
 #panel.purchase-task #edit-purchase{display:none}
-.purchase-placements{display:grid;justify-items:start}
+.purchase-placements{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start}

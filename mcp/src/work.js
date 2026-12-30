@@ -73,8 +73,9 @@ async function placePurchase(call,source,destination){
     const saved=await call('feed_save',input);
     if(saved.kanzo_warning)throw new Error(saved.kanzo_warning);
     if(destination.project==='zakupki')return saved;
+    key.id=saved.id||source.id;
   }
-  return call('project_link',{...key,project:destination.project});
+  return call('project_link',{...key,project:destination.project,...(source.moveFromResearch?{move_from_research:true}:{})});
 }
 
 // Key the feed by public procedure so external purchases cannot match its rows.
@@ -95,7 +96,7 @@ function researchIndex(records){
   for(const record of records){
     for(const link of record.links){
       byTask.set(link.task,record);
-      if(link.project==='zakupki')primary.set(link.task,record);
+      if(link.project==='zakupki'&&record.in_research)primary.set(link.task,record);
     }
   }
   return {byTask,primary};

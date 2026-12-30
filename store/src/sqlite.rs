@@ -59,6 +59,8 @@ impl Sqlite {
              DROP TABLE IF EXISTS changes_since_visit;",
         )?;
         db.execute_batch(include_str!("../board-fields.sql"))?;
+        super::tenders::init(&db)?;
+        super::agents::init(&mut db)?;
         // Workers live in the parent desktop process, never across application restarts.
         db.execute("UPDATE chats SET phase='error' WHERE phase='working'", [])?;
         Ok(Self(db))
@@ -231,6 +233,9 @@ impl Repository for Sqlite {
     }
 
     fn feed(&mut self, op: &str, data: Value) -> Result<Value> {
+        if op == "feed_take" {
+            return super::tenders::take(&mut self.0, data);
+        }
         radar::feed(&self.0, op, data)
     }
     fn research(&mut self, op: &str, data: Value) -> Result<Value> {
@@ -303,6 +308,15 @@ impl Repository for Sqlite {
             "SELECT body, recorded_at FROM agent_runs WHERE task=?1 ORDER BY seq DESC LIMIT 20",
             [task],
         )?;
+        let tender = if let Some(card) = &card {
+            super::tenders::get(
+                &self.0,
+                card["profile"].as_str().unwrap_or_default(),
+                card["id"].as_str().unwrap_or_default(),
+            )?
+        } else {
+            None
+        };
         let documents = if let Some(card) = &card {
             self.documents(Documents {
                 profile: card["profile"].as_str().map(str::to_owned),
@@ -313,7 +327,7 @@ impl Repository for Sqlite {
             json!({"items":[],"next_offset":null})
         };
         Ok(
-            json!({"card":card,"runs":runs,"documents":documents["items"],"documents_next_offset":documents["next_offset"]}),
+            json!({"card":card,"tender":tender,"runs":runs,"documents":documents["items"],"documents_next_offset":documents["next_offset"]}),
         )
     }
     fn save_run(&mut self, task: i64, body: Value) -> Result<Value> {
@@ -403,31 +417,14 @@ impl Repository for Sqlite {
         ensure!(!items.is_empty(), Fault::Missing);
         Ok(json!({"items":items}))
     }
-    fn save_card(&mut self, mut c: Card) -> Result<Value> {
+    fn save_card(&mut self, c: Card) -> Result<Value> {
         self.exists(&c.profile)?;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: u32 = tx.query_row(
-            "SELECT COALESCE(MAX(revision),0) FROM cards WHERE profile=?1 AND purchase=?2",
-            params![c.profile, c.id],
-            |r| r.get(0),
-        )?;
-        ensure!(c.revision == current, Fault::Conflict);
-        c.revision = current.checked_add(1).ok_or(Fault::Conflict)?;
-        tx.execute(
-            "INSERT INTO cards(profile,purchase,revision,stage,body) VALUES(?1,?2,?3,?4,?5)",
-            params![
-                c.profile,
-                c.id,
-                c.revision,
-                json!(c.stage).as_str(),
-                serde_json::to_string(&c)?
-            ],
-        )?;
-        super::purchases::record(&tx, &c.profile, &c.id, &c.url)?;
+        let saved = insert_card(&tx, c)?;
         tx.commit()?;
-        Ok(json!(c))
+        Ok(saved)
     }
 
     fn documents(&self, q: Documents) -> Result<Value> {
@@ -538,4 +535,26 @@ fn check_document_link(db: &Connection, profile: Option<&str>, id: Option<&str>)
         ensure!(exists, Fault::Missing);
     }
     Ok(())
+}
+
+pub(super) fn insert_card(tx: &Connection, mut c: Card) -> Result<Value> {
+    let current: u32 = tx.query_row(
+        "SELECT COALESCE(MAX(revision),0) FROM cards WHERE profile=?1 AND purchase=?2",
+        params![c.profile, c.id],
+        |r| r.get(0),
+    )?;
+    ensure!(c.revision == current, Fault::Conflict);
+    c.revision = current.checked_add(1).ok_or(Fault::Conflict)?;
+    tx.execute(
+        "INSERT INTO cards(profile,purchase,revision,stage,body) VALUES(?1,?2,?3,?4,?5)",
+        params![
+            c.profile,
+            c.id,
+            c.revision,
+            json!(c.stage).as_str(),
+            serde_json::to_string(&c)?
+        ],
+    )?;
+    super::purchases::record(tx, &c.profile, &c.id, &c.url)?;
+    Ok(json!(c))
 }

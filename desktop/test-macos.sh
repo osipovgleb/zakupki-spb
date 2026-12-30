@@ -67,7 +67,7 @@ for ext in js css; do
 done
 check_asset documents.js documents.js
 check_asset i18n/ru.js i18n/ru.js
-call_tool agents | jq -e '.items==[]'
+call_tool agents | jq -e '(.items|length)==1 and .items[0].name=="Главный" and .items[0].main'
 curl -fsS -X POST "$url/workspace/settings" -H "Origin: $url" -H 'Content-Type: application/json' -d '{}' | jq -e '.roles==[] and .views==[]'
 [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/mcp") == 401 ]]
 [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18781/v1/board) == 401 ]]
@@ -87,15 +87,18 @@ printf 'test\0attachment' > "$testhome/attachment"
 document=$(curl -fsS -H "Origin: $url" -H 'Content-Type: application/octet-stream' \
   --data-binary "@$testhome/attachment" "$url/contracts/upload?id=123&filename=test.bin&kind=other" | jq -er .document)
 card='{"card":{"id":"123"}}'
-call_tool research_enqueue '{"id":"123"}' | jq -e '.phase=="queued"'
+call_tool research_enqueue '{"id":"123"}' | jq -e '.phase=="queued" and .created'
+call_tool research_enqueue '{"id":"123"}' | jq -e '.phase=="queued" and .created==false'
 # Custom fields written by the interface must be available via the read-only MCP tool.
 workspace board_field_layout_save '{"board":"research","layout":{"revision":0,"hidden":[],"fields":[{"id":"reply","title":"Ответ поставщика","kind":"date","visible":false}]}}' | jq -e '.revision==1'
 workspace board_field_values_save '{"board":"research","record":"123","entry":{"revision":0,"values":{"reply":"2027-02-01"}}}' | jq -e '.revision==1'
-call_tool kanzo_boards "$card" | jq -e '.boards|any(.project=="pens" and .linked==false) and any(.kind=="research" and .linked)'
+# A planned purchase keeps the journal without reappearing on the research board.
+call_tool kanzo_boards "$card" | jq -e '.boards|any(.project=="pens" and .linked==false) and any(.kind=="research" and .linked==false) and any(.kind=="primary" and .linked)'
 for attempt in 1 2; do
   call_tool project_link '{"id":"123","project":"pens"}' | jq -e '.included'
 done
-task=$(call_tool kanzo_boards "$card" | jq -er '.boards[]|select(.project=="pens" and .linked)|.task')
+task=$(# A planned purchase keeps the journal without reappearing on the research board.
+call_tool kanzo_boards "$card" | jq -er '.boards[]|select(.project=="pens" and .linked)|.task')
 for project in pens zakupki; do
   call_tool kanzo_board "$(jq -cn --arg project "$project" '{project:$project}')" | jq -e --argjson task "$task" '[.tasks[].id]==[$task]'
 done
@@ -106,6 +109,22 @@ if [[ ${ZAKAZ_CHECK_REGISTRY:-0} == 1 ]]; then
 fi
 call_tool role_save '{"name":"Снабжение","prompt":"Проверь сроки","revision":0}' | jq -e '.revision==1'
 call_tool agent_save '{"name":"Снабжение","prompt":"Проверь цены","model":"test","options":{"speed":"priority","effort":"low"},"revision":0}' | jq -e '.revision==1'
+workspace agent_main '{"name":"Снабжение","revision":1}' | jq -e '.name=="Снабжение"'
+# Simulate the desktop bridge recording a task-bound chat in the disposable home.
+# This checks journal/board synchronization without sending a turn to Codex.
+test_chat(){
+  printf 'Authorization: Bearer %s\n' "$(cat "$db/access")" | curl -fsS -H @- \
+    -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:18781/v1/chat
+}
+test_chat "$(jq -cn --argjson task "$task" '{action:"start",task:$task,thread:"bad-run",agent:"Снабжение",model:"test",revision:1,message:"Проверить"}')" >/dev/null
+test_chat '{"action":"finish","phase":"error","thread":"bad-run"}' >/dev/null
+workspace research_started '{"id":"123","thread":"bad-run"}' | jq -e '.phase=="queued" and .revision==1 and .kanzo_warning!=null'
+test_chat "$(jq -cn --argjson task "$task" '{action:"start",task:$task,thread:"smoke",agent:"Снабжение",model:"test",revision:1,message:"Проверить"}')" | jq -e '.thread=="smoke"'
+for attempt in 1 2; do
+  workspace research_started '{"id":"123","thread":"smoke"}' | jq -e '.phase=="specs" and .revision==2 and .kanzo_warning==null'
+done
+call_tool kanzo_task "$(jq -cn --argjson task "$task" '{task:$task}')" | jq -e '.task.status=="doing"'
+test_chat '{"action":"finish","phase":"ready","thread":"smoke"}' >/dev/null
 for op in chat schedule visit_summary visit_read; do
   [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/workspace/$op" -H "Origin: $url" -H 'Content-Type: application/json' -d '{}') == 404 ]]
 done
@@ -117,6 +136,7 @@ curl -fsS "$url/contracts/file/$document" | cmp "$testhome/attachment" -
 call_tool roles | jq -e '.items[0].prompt=="Проверь сроки"'
 call_tool board_field_values '{"board":"research","records":["123"]}' | jq -e '.fields[0].visible==false and .entries["123"].values.reply=="2027-02-01"'
 call_tool agent_get '{"name":"Снабжение","revision":1}' | jq -e '.options=={"speed":"priority","effort":"low"} and .prompt=="Проверь цены"'
+call_tool agents | jq -e '[.items[]|select(.main)|.name]==["Снабжение"]'
 call_tool views | jq -e '.items[0].query=="status:doing"'
 stop_app
 # Only the disposable test home is ever passed to offline data management.
@@ -131,7 +151,7 @@ call_tool agents | jq -e '.items==[]'
 call_tool roles | jq -e '.items[0].name=="Снабжение"'
 stop_app
 HOME="$testhome" "$bin/zakupki-store" --clear-local <<'JSON'
-{"keys":["schedules","chats","agents","roles","files","work","projects","views","research","documents","cards","prices","feedback","registry","feed","board_fields","knowledge","notes"],"stamp":2}
+{"keys":["schedules","chats","agents","roles","files","work","projects","views","research","documents","cards","prices","feedback","registry","feed","excluded_tenders","board_fields","knowledge","notes"],"stamp":2}
 JSON
 [[ -s "$db/backup-2/zakupki.sqlite3" && -d "$db/backup-2/kanzo" ]]
 : > "$testhome/state"

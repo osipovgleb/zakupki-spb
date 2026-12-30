@@ -46,7 +46,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   const back=btn('К закупкам',()=>openPurchasesBoard());
   catalog.append(el('header',{},el('div',{class:'info'},title),filter,back,create),rows);
   main.append(catalog);
-  let active=null, listing=0, debounce, openPurchase, openPurchasesBoard;
+  let active=null, listing=0, debounce, openPurchase, openPurchasesBoard, purchaseSaved;
   function leave(){
     active=null;listing++;
     clearTimeout(debounce);
@@ -244,7 +244,8 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     return n==null?'':Math.floor(n/100)+','+String(n%100).padStart(2,'0');
   }
   async function edit(record=null,{standalone=false,onSaved}={}){
-    const pane=view(record?'Закупка':'Новая закупка');
+    const tender=record?.isTender;
+    const pane=view(record?(tender?'Изменить тендер':'Закупка'):'Новая закупка');
     try{
       const history=record?await call('card_history',keyOf(record)):null;
       if(!current(pane))return;
@@ -257,7 +258,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
       const manual=standalone||card.id?.startsWith('manual-');
       const url=input('url',card.url,{type:'url',required:!manual,placeholder:'Ссылка на товар или закупку'});
       const id=input('id',card.id||(standalone?'manual-'+crypto.randomUUID():''),{maxlength:80,readonly:!!record,placeholder:'Номер или короткий код'});
-      const idField=field('Идентификатор закупки',id);
+      const idField=field(tender?'Идентификатор тендера':'Идентификатор закупки',id);
       const autoId=()=>{
         const fromRegistry=/\/procedure\/form\/view\/([A-Za-z0-9_.-]+)(?:[/?#]|$)/.test(url.value);
         idField.hidden=manual||(!record&&(!url.value||fromRegistry));
@@ -265,29 +266,37 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
         id.required=!idField.hidden;
       };
       url.oninput=autoId;autoId();
-      const outcome=el('details',{open:!!card.result||card.stage==='completed'},
-        el('summary',{},'Результат договора'),
-        field('Что выполнено',el('textarea',{class:'field',name:'summary',rows:2,maxlength:4000},result.summary||'')),
-        field('Ссылка на акт или отчёт',input('evidence_url',result.evidence_url,{type:'url'})),
-        line(field('Выручка, ₽',input('revenue',amount(result.revenue_kopecks),{inputmode:'decimal'})),
-             field('Затраты, ₽',input('cost',amount(result.cost_kopecks),{inputmode:'decimal'}))));
-      stage.onchange=()=>{if(stage.value==='completed')outcome.open=true;};
-      const note=el('textarea',{class:'field purchase-note',name:'decision',rows:4,placeholder:'Условия и детали'},card.decision||'');
+      // An inactive form must neither submit an unfinished draft nor erase saved facts.
+      const savedFacts={summary:result.summary||'',evidence_url:result.evidence_url||'',
+        revenue:amount(result.revenue_kopecks),cost:amount(result.cost_kopecks)};
+      const outcome=el('section',{class:'section purchase-section'},
+        el('h3',{},'Исполнение договора'),
+        field('Что выполнено',el('textarea',{class:'field',name:'summary',rows:2,maxlength:4000,required:true},savedFacts.summary)),
+        field('Ссылка на акт или отчёт',input('evidence_url',savedFacts.evidence_url,{type:'url'})),
+        line(field('Фактическая выручка, ₽',input('revenue',savedFacts.revenue,{inputmode:'decimal'})),
+             field('Фактические затраты, ₽',input('cost',savedFacts.cost,{inputmode:'decimal'}))));
+      const note=el('textarea',{class:'field purchase-note',name:'decision',rows:2,
+        placeholder:manual?'Условия и детали':'Участвуем или пропускаем и почему'},card.decision||'');
       note.oninput=()=>fit(note);
       const form=el('form',{},
         field('Название',input('title',card.title,{required:true,maxlength:500,placeholder:'Что закупают'})),
         field('Ссылка',url),idField,
         line(field('Цена, ₽',input('price',amount(card.price_kopecks),{inputmode:'decimal'})),
              field('Дата доставки',input('delivery_date',card.delivery_date||'',{type:'date'}))),
-        field('Статус',stage),
-        field(manual?'Заметка':'Решение',note),
-        field('Ссылка на решение',input('decision_url',card.decision_url,{type:'url'})),outcome,
-        actions(submit(record?'Сохранить':'Сохранить закупку'),record?btn('Документы',()=>files(record)):null));
+        field(manual?'Статус закупки':'Статус тендера',stage),
+        field(manual?'Заметка':'Решение об участии',note),
+        field(manual?'Ссылка к заметке':'Ссылка на обоснование',input('decision_url',card.decision_url,{type:'url'})),
+        actions(submit(record?'Сохранить':'Сохранить закупку'),record&&!tender?btn('Документы',()=>files(record)):null));
+      stage.onchange=()=>{
+        if(stage.value==='completed')form.lastElementChild.before(outcome);
+        else outcome.remove();
+      };
+      stage.onchange();
       pane.append(form);
       if(record)boardFields.editor(pane,'purchases',card.id);
       fit(note);
       if(history){
-        pane.append(el('details',{},el('summary',{},'История изменений'),
+        pane.append(el('section',{class:'section purchase-section'},el('h3',{},'История изменений'),
           ...history.items.map(v=>el('div',{class:'history-entry'},
             el('small',{},date(v.recorded_at)+' · '+stages[v.stage]),el('div',{},v.title),
             v.decision?el('p',{},v.decision):null,v.result?.summary?el('p',{},v.result.summary):null,
@@ -297,11 +306,12 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
       }
       let revision=card.revision;
       bindSave(pane,form,async data=>{
-        const saved=await call('purchase_save',{...data,revision});
+        const saved=await call('purchase_save',{...savedFacts,...data,revision});
         revision=saved.revision;
         if(!current(pane))return;
         if(onSaved){await onSaved(saved);await loadBoard();return;}
-        dialog.close();toast('Закупка сохранена');
+        dialog.close();toast(tender?'Тендер сохранён':'Закупка сохранена');
+        await purchaseSaved?.(saved,record?.task);
         await loadBoard();await list();
         if(!record&&saved.task)await openTask(saved.task);
         if(state.task)await updateLink();
@@ -481,8 +491,8 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     const listBox=el('ul',{class:'document-list'});
     const more=btn('Ещё документы',()=>load(more.dataset.offset));more.hidden=true;
     const headline=el('strong',{},item.title||'');
-    const links=actions(btn('Решение и результат',()=>edit(item)));
-    if(openPurchase)links.append(btn('Закупка',()=>openPurchase(item)));
+    const links=actions(btn(item.isTender?'Изменить тендер':'Изменить закупку',()=>edit(item)));
+    if(openPurchase)links.append(btn(item.isTender?'Тендер':'Закупка',()=>openPurchase(item)));
     pane.append(headline,links,listBox,more,actions(btn('Добавить документ',()=>addDocument(item))));
     let all=[];
     async function load(offset=0){
@@ -531,5 +541,6 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     else if(Object.hasOwn(sections,section))browse(section);
   }
   return {browse,leave,edit,files,list,choosePurchase,addDocument,stageTitle:stage=>stages[stage],
+    setPurchaseSaved:handler=>{purchaseSaved=handler;},
     setPurchaseOpener:handler=>{openPurchase=handler;},setPurchasesBoardOpener:handler=>{openPurchasesBoard=handler;}};
 }

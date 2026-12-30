@@ -177,8 +177,14 @@ impl Gateway {
         self.publish_primary(key).await
     }
 
-    pub async fn publish_in(&self, key: Value, project: &str) -> Result<Value> {
+    pub async fn publish_in(
+        &self,
+        key: Value,
+        project: &str,
+        move_from_research: bool,
+    ) -> Result<Value> {
         if project == "zakupki" {
+            ensure!(!move_from_research, "Выберите тематическую доску");
             return self.publish(key).await;
         }
         let projects = response(self.client.get(format!("{KANZO}/api/projects"))).await?;
@@ -192,7 +198,7 @@ impl Gateway {
         self.post(
             STORE,
             "purchase_board_add",
-            json!({"id":key["id"],"project":project}),
+            json!({"id":key["id"],"project":project,"move_from_research":move_from_research}),
         )
         .await
     }

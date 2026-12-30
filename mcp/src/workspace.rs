@@ -94,12 +94,13 @@ async fn command(
 ) -> Response {
     let r = match op.as_str() {
         "feed_read" | "feed_status" | "feed_refresh" | "feed_configure" | "feed_save"
-        | "research_enqueue" | "research_get" | "research_board" | "research_update"
-        | "project_link" => crate::radar::command(&g, &op, v).await,
+        | "feed_exclude" | "research_enqueue" | "research_get" | "research_board"
+        | "research_update" | "project_link" => crate::radar::command(&g, &op, v).await,
         "board_field_layouts"
         | "board_field_layout_save"
         | "board_field_values"
         | "board_field_values_save" => g.post(STORE, &op, v).await,
+        "research_started" if common::runtime::DESKTOP => crate::radar::started(&g, v).await,
         "settings" => g.settings().await,
         "pick" | "detail_cached" => g.dispatch(&op, v).await,
         "detail_refresh" => crate::registry::refresh(&g, v).await,
@@ -108,7 +109,9 @@ async fn command(
             g.post(STORE, &op, v).await
         }
         "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply" | "agents"
-        | "agent_get" | "agent_save" | "research_link" => g.post(STORE, &op, v).await,
+        | "agent_get" | "agent_main" | "agent_save" | "research_link" => {
+            g.post(STORE, &op, v).await
+        }
         "workspace_search" | "card_history" | "documents" | "purchase_groups" | "document_link" => {
             g.post(STORE, &op, v).await
         }
@@ -141,6 +144,7 @@ pub(super) fn public_result(op: &str, value: &mut Value) {
             | "research_board"
             | "research_get"
             | "research_enqueue"
+            | "research_started"
             | "research_update"
             | "research_reply"
             | "purchase_groups"

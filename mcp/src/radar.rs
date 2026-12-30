@@ -91,34 +91,19 @@ async fn fetch_all(g: &Gateway) -> Result<()> {
 
 async fn save_from_feed(g: &Gateway, v: Value, enqueue: bool) -> Result<Value> {
     let id = v["id"].as_str().context("Нет номера закупки")?;
-    let key = json!({"id":id});
-    let mut item = key.clone();
-    let existing = match g.post(STORE, "card_history", &key).await {
-        Ok(data) => Some(data),
-        Err(e) if e.to_string().starts_with("404:") => None,
-        Err(e) => return Err(e),
+    let request = json!({"id":id});
+    let item = if v["from_feed"] == true {
+        g.post(STORE, "feed_take", request).await?
+    } else {
+        match g.post(STORE, "card_history", &request).await {
+            Ok(_) => request,
+            Err(e) if e.to_string().starts_with("404:") => {
+                g.post(STORE, "feed_take", request).await?
+            }
+            Err(e) => return Err(e),
+        }
     };
-    if v["from_feed"] == true || existing.is_none() {
-        let snapshot = g.post(STORE, "feed_read", json!({})).await?;
-        let row = snapshot["data"]["rows"]
-            .as_array()
-            .and_then(|list| list.iter().find(|i| i["id"] == id))
-            .context("Закупка покинула ленту. Обновите список.")?;
-        for field in ["number", "deadline", "max_sum", "customer"] {
-            item[field] = row[field].clone();
-        }
-        if let Some(data) = existing {
-            ensure!(
-                data["items"][0]["url"]
-                    .as_str()
-                    .is_some_and(|url| url.contains(&format!("/procedure/form/view/{id}/"))),
-                "Есть другая карточка с таким номером. Откройте её для проверки."
-            );
-        } else {
-            g.post(STORE,"card_save",json!({"id":id,"revision":0,"stage":"inbox",
-              "title":row["title"],"url":row["detail_url"],"decision":"","decision_url":null,"result":null})).await?;
-        }
-    }
+    let key = json!({"id":item["id"]});
     let primary = g.publish(key.clone()).await;
     let mut saved = if enqueue {
         g.post(STORE, "research_enqueue", item).await?
@@ -148,12 +133,48 @@ pub async fn command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
             status["refreshing"] = json!(REFRESH.try_lock().is_err());
             Ok(status)
         }
-        "feed_configure" | "research_get" | "research_board" => g.post(STORE, op, v).await,
+        "feed_configure" | "feed_exclude" | "research_get" | "research_board" => {
+            g.post(STORE, op, v).await
+        }
         "feed_save" | "research_enqueue" => save_from_feed(g, v, op == "research_enqueue").await,
         // Manual moves between journal phases are independent of Kanzo task status.
         "research_update" => g.post(STORE, op, v).await,
         _ => research_command(g, op, v).await,
     }
+}
+
+// Only a new task-bound chat may take a freshly queued tender into work.
+// If the agent already wrote a finding, leave that newer revision alone.
+pub async fn started(g: &Gateway, input: Value) -> Result<Value> {
+    let chat = g
+        .post(
+            STORE,
+            "chat",
+            json!({"action":"get", "thread":input["thread"]}),
+        )
+        .await?;
+    let item = g
+        .post(STORE, "research_get", json!({"id":input["id"]}))
+        .await?;
+    let task = chat["task"].as_i64().context("Чат не связан с задачей")?;
+    ensure!(
+        item["links"].as_array().is_some_and(|links| links
+            .iter()
+            .any(|l| l["project"] == "zakupki" && l["task"] == task)),
+        "Чат относится к другой закупке"
+    );
+    if item["phase"] != "queued" || item["revision"] != 1 {
+        return Ok(item);
+    }
+    if chat["phase"] == "error" {
+        let mut queued = item;
+        queued["kanzo_warning"] = json!("Тендер в очереди. Проверьте ошибку в чате задачи.");
+        return Ok(queued);
+    }
+    let update = json!({"id":item["id"],"revision":item["revision"],"phase":"specs",
+        "note":format!("Проверка поручена агенту «{}».",chat["agent"].as_str().unwrap_or_default()),
+        "next_action":item["next_action"]});
+    research_command(g, "research_update", update).await
 }
 
 pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
@@ -171,7 +192,12 @@ pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> 
         }
         "project_link" => {
             let input: common::research::ProjectLink = serde_json::from_value(v)?;
-            g.publish_in(json!({"id":input.id}), &input.project).await
+            g.publish_in(
+                json!({"id":input.id}),
+                &input.project,
+                input.move_from_research,
+            )
+            .await
         }
         _ => bail!("Неизвестное действие"),
     }

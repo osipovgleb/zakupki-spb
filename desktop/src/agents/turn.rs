@@ -4,6 +4,51 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+// Report the tool outcome separately from the agent's prose. Do not log
+// raw tool arguments, prices, document contents or private error messages.
+fn tool_event(item: &Value) -> Option<String> {
+    if item["server"] != "zakaz-spb" {
+        return None;
+    }
+    let (ok, failed) = match item["tool"].as_str()? {
+        "knowledge_get" => (
+            "Агент запросил знания и получил ответ",
+            "Не удалось прочитать знания",
+        ),
+        "research_update" => ("Запись в журнале сохранена", "Не удалось обновить журнал"),
+        "card_save" => (
+            "Карточка закупки сохранена",
+            "Не удалось сохранить карточку закупки",
+        ),
+        "price_upsert" => (
+            "Цены записаны в справочник",
+            "Цены не записаны в справочник",
+        ),
+        "project_link" => (
+            "Закупка привязана к доске",
+            "Не удалось привязать закупку к доске",
+        ),
+        _ => return None,
+    };
+    let mut text = if item["status"] == "completed"
+        && item["error"].is_null()
+        && item["result"]["isError"] != true
+    {
+        ok.to_owned()
+    } else {
+        failed.to_owned()
+    };
+    if item["error"]["message"] == "user rejected MCP tool call" {
+        text.push_str(" · запись не разрешена");
+    }
+    if item["tool"] == "price_upsert"
+        && let Some(items) = item["arguments"]["items"].as_array()
+    {
+        text.push_str(&format!(" · позиций в запросе {}", items.len()));
+    }
+    Some(text)
+}
+
 #[derive(Default)]
 pub(super) struct Turn {
     pub(super) id: Option<String>,
@@ -13,7 +58,7 @@ pub(super) struct Turn {
     pub(super) question: bool,
 }
 impl Turn {
-    // Only model messages are stored. Tool payloads and reasoning are not transcripts.
+    // Store model messages and short status events, never raw tool payloads.
     pub(super) fn event(
         &mut self,
         thread: &str,
@@ -68,6 +113,11 @@ impl Turn {
                 progress(thread, |s| s.progress = label.into());
             }
             "item/completed" => match item["type"].as_str().unwrap_or_default() {
+                "mcpToolCall" => {
+                    if let Some(message) = tool_event(item) {
+                        record("event", &message)?;
+                    }
+                }
                 "agentMessage" => {
                     if let Some(text) = item["text"].as_str().filter(|s| !s.trim().is_empty()) {
                         record("assistant", text)?;
@@ -137,6 +187,27 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn writes_are_reported_from_results_without_private_arguments() {
+        let mut item = json!({"server":"zakaz-spb","tool":"price_upsert","status":"failed",
+            "arguments":{"items":[{"sku":"private"},{}]},"error":{"message":"user rejected MCP tool call"}});
+        assert_eq!(
+            tool_event(&item).unwrap(),
+            "Цены не записаны в справочник · запись не разрешена · позиций в запросе 2"
+        );
+        item["tool"] = json!("research_update");
+        item["status"] = json!("completed");
+        item["error"] = Value::Null;
+        item["result"] = json!({"isError":true});
+        assert_eq!(tool_event(&item).unwrap(), "Не удалось обновить журнал");
+        item["result"]["isError"] = json!(false);
+        assert_eq!(tool_event(&item).unwrap(), "Запись в журнале сохранена");
+        item["tool"] = json!("price_list");
+        assert!(tool_event(&item).is_none());
+        item["tool"] = json!("card_save");
+        item["server"] = json!("other");
+        assert!(tool_event(&item).is_none());
+    }
     #[test]
     fn only_parent_replies_and_confirmed_spawns_enter_history() -> Result<()> {
         let mut turn = Turn::default();

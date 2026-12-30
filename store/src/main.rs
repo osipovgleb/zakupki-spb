@@ -1,4 +1,5 @@
 //! The store process is the only owner of the data volume.
+mod agents;
 mod board_fields;
 mod chats;
 mod cleanup;
@@ -10,6 +11,7 @@ mod registry;
 mod schedules;
 mod sqlite;
 mod team;
+mod tenders;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
@@ -158,6 +160,7 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
     let scoped = matches!(
         op,
         "card_save"
+            | "feed_take"
             | "card_history"
             | "board"
             | "link"
@@ -219,7 +222,7 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
             return repo.chats(op);
         }
         "feed_preview" | "feed_status" | "feed_read" | "feed_replace" | "feed_failure"
-        | "feed_configure" => {
+        | "feed_take" | "feed_configure" | "feed_exclude" => {
             return repo.feed(op, body);
         }
         "research_get" | "research_board" | "research_update" | "research_enqueue"
@@ -235,14 +238,7 @@ fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value>
             return repo.search(q);
         }
         "roles" => return repo.settings("role"),
-        "agents" => {
-            let mut list = repo.settings("agent")?;
-            for item in list["items"].as_array_mut().unwrap() {
-                *item = json!({"name":item["name"],"revision":item["revision"],
-                    "model":item["model"],"options":item["options"]});
-            }
-            return Ok(list);
-        }
+        "agents" | "agent_main" => return repo.team(op, body),
         "agent_get" => {
             let key = decode!(AgentKey);
             let value = repo

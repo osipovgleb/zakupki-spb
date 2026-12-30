@@ -6,7 +6,7 @@
 .registry-actions{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:14px 20px;font-size:13px}
 .registry-actions .btn{font-size:14px}
 #registry-drawer .btn:disabled{opacity:.65;cursor:wait}
-#registry-drawer :is(summary,a):focus-visible,#radar .feed-title:focus-visible{text-decoration:underline;text-underline-offset:3px}
+#registry-drawer a:focus-visible,#radar .feed-title:focus-visible{text-decoration:underline;text-underline-offset:3px}
 .registry-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px 20px 24px}
 .registry-actions{border-top:1px solid var(--border)}
 .registry-actions a{margin-left:auto}
@@ -20,12 +20,10 @@
 .registry-price strong{font-size:20px}
 .registry-content dl{margin:12px 0 0;display:grid;gap:7px 14px;grid-template-columns:minmax(110px,32%) minmax(0,1fr)}
 .registry-content dd{margin:0;white-space:pre-wrap}
-.registry-content details dl{display:block}
-.registry-content details dt:not(:first-child){margin-top:10px}
+.registry-content section dl{display:block}
+.registry-content section dt:not(:first-child){margin-top:10px}
 .registry-content p{margin:6px 0;white-space:pre-wrap}
-.registry-content>section,.registry-content>details,.registry-content>dl{margin-top:20px}
-.registry-content summary{cursor:pointer;font-size:13px;color:var(--muted);font-weight:600}
-.registry-content summary:hover{color:var(--text)}
+.registry-content>section,.registry-content>dl{margin-top:20px}
 .registry-content :is(ol,ul){margin:0;padding:0;list-style:none}
 .registry-content li{padding:9px 0}
 .registry-content li:first-child{padding-top:0}
@@ -33,8 +31,8 @@
 .registry-content li+li{border-top:1px solid var(--border)}
 .registry-line{font-weight:500}
 .registry-line strong{white-space:nowrap}
-.registry-content li details,.registry-content details details{margin-top:6px}
-.registry-content li summary{color:var(--muted);font-size:12px;font-weight:400}
+.registry-content li section,.registry-content section section{margin-top:6px}
+.registry-content li .section h3{color:var(--muted);font-size:12px;font-weight:400}
 #radar .feed-row:has([aria-expanded=true]){background:var(--hover);box-shadow:inset 3px 0 var(--link)}
 @media(max-width:490px){
   #registry-drawer{width:100vw}

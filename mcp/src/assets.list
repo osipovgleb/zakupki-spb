@@ -5,10 +5,14 @@ team.js
 registry.js
 feed-table.js
 settings.js
+agents/outcome.js
 radar.js
 catalog.js
 agents/assignment.js
+agents/research.js
 agents/models.js
+agents/content.js
+agents/task-tabs.js
 agents.js
 board-fields.js
 ui.js
