@@ -1,15 +1,12 @@
 // The editor only changes local appearance. Existing agents have stable, unique names.
 function agentPortraits({open,body,dialog,msg}){
-  const kinds=['Поиск закупок','Проверка закупки','Проверка договора'];
   const shapes={blob:'Зефир',cube:'Куб',triangle:'Треугольник',sphere:'Шар',pill:'Капсула',drop:'Капля',cloud:'Облако',ghost:'Призрак'};
   const eyes={neutral:'Обычные',calm:'Точки',happy:'Радость',sleepy:'Сонные',squinted:'Прищур',inspecting:'Подмигивание'};
   const colors=['#76dfbd','#8abaff','#b69afa','#ff9ebc','#ff9665','#ffd462','#c5e971','#faf5ea','#34344b'];
   const storageKey=name=>'kanzo.mascot.v1.'+name;
   function defaults(name){
-    const i=kinds.indexOf(name);
-    const n=i>=0?i:Array.from(name).reduce((v,ch)=>(31*v+ch.codePointAt(0))>>>0,0);
-    return {species:Object.keys(shapes)[n%Object.keys(shapes).length],color:colors[i>=0?i*2:n%colors.length],
-      mood:i===2?'calm':'neutral'};
+    const n=Array.from(name).reduce((v,ch)=>(31*v+ch.codePointAt(0))>>>0,0);
+    return {species:Object.keys(shapes)[n%Object.keys(shapes).length],color:colors[n%colors.length],mood:'neutral'};
   }
   function settings(name){
     const config=defaults(name);
@@ -153,8 +150,8 @@ function agentPortraits({open,body,dialog,msg}){
     }
     open('Маскот · '+name);
     body.append(preview,options,el('div',{class:'mascot-actions'},
-      action('Сбросить',()=>{draft=defaults(name);yaw=-0.24;controls();render();}),
-      action('Отмена',()=>dialog.close()),action('Сохранить',save,'do')));
+      action('Сбросить',()=>{draft=defaults(name);yaw=-0.24;controls();render();},'btn'),
+      action('Отмена',()=>dialog.close(),'btn'),action('Сохранить',save,'btn primary')));
     controls();
     render();
   }

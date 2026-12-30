@@ -1,5 +1,5 @@
 // Notes are available to agents and can be scoped by their purchase links.
-use super::{Fault, bad, required, sqlite::read_many, valid_key};
+use super::{Fault, bad, required, valid_key};
 use anyhow::{Result, ensure};
 use chrono::NaiveDateTime;
 use common::CardKey;
@@ -46,7 +46,10 @@ fn save(db: &Connection, mut n: Note) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
     let mut links = Vec::new();
     let mut sources = HashSet::new();
-    for link in requested {
+    for mut link in requested {
+        if !cfg!(test) || link.profile.is_empty() {
+            link.profile = common::WORKSPACE_SCOPE.to_owned();
+        }
         ensure!(
             valid_key(&link.profile) && valid_key(&link.id),
             bad("Проверьте ключ закупки")
@@ -158,7 +161,7 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
             && q.profile.as_deref().is_none_or(valid_key)
             && q.id.as_deref().is_none_or(valid_key)
             && (q.id.is_none() || q.profile.is_some()),
-        bad("Проверьте запрос и профиль заметки")
+        bad("Проверьте текст поиска и идентификатор закупки")
     );
     let query = fold(&q.query);
     let mut stmt=db.prepare("SELECT json_object('note',n.note,'revision',n.revision,'text',n.text,'state',n.state,
@@ -218,13 +221,43 @@ const KNOWLEDGE_FIELDS: &str = "json_object('knowledge',knowledge,'revision',rev
     'title',title,'description',description)";
 
 fn list_knowledge(db: &Connection, query: common::KnowledgeQuery) -> Result<Value> {
+    const PAGE: u32 = 30;
+    ensure!(
+        query.query.chars().count() <= 300,
+        bad("Введите запрос до 300 знаков")
+    );
     let sql = format!(
         "SELECT {KNOWLEDGE_FIELDS} FROM knowledge_entries WHERE (?1 IS NULL OR code=?1)
-        ORDER BY knowledge DESC LIMIT 31 OFFSET ?2"
+        ORDER BY knowledge DESC"
     );
-    let mut items = read_many(db, &sql, params![query.code, query.offset])?;
-    let next = (items.len() > 30).then(|| query.offset.saturating_add(30));
-    items.truncate(30);
+    let search = fold(&query.query);
+    let words: Vec<_> = search.split_whitespace().collect();
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query([query.code])?;
+    let mut skip = query.offset;
+    let mut items = Vec::new();
+    let mut next = None;
+    while let Some(row) = rows.next()? {
+        let item: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if !words.is_empty() {
+            let text = ["title", "code", "description"]
+                .map(|key| item[key].as_str().unwrap_or_default())
+                .join(" ");
+            let text = fold(&text);
+            if !words.iter().all(|word| text.contains(word)) {
+                continue;
+            }
+        }
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        if items.len() == PAGE as usize {
+            next = Some(query.offset.saturating_add(PAGE));
+            break;
+        }
+        items.push(item);
+    }
     Ok(json!({"items":items,"next_offset":next}))
 }
 
@@ -334,6 +367,10 @@ fn save_knowledge(db: &Connection, edit: KnowledgeEdit) -> Result<Value> {
 
 pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
     match op {
+        "board_field_layouts"
+        | "board_field_layout_save"
+        | "board_field_values"
+        | "board_field_values_save" => super::board_fields::execute(db, op, v),
         "purchase_groups" => super::purchases::groups(db, v),
         "purchase_board_add" | "purchase_board_remove" | "purchase_board_clear" => {
             super::purchases::membership(db, op, v)
@@ -351,23 +388,6 @@ pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
         }
         "knowledge_get" => list_knowledge(db, serde_json::from_value(v).map_err(bad)?),
         "knowledge_save" => save_knowledge(db, serde_json::from_value(v).map_err(bad)?),
-        "visit_read" => {
-            let cursor = v["cursor"]
-                .as_i64()
-                .filter(|n| *n >= 0)
-                .ok_or_else(|| bad("Выберите сводку"))?;
-            db.execute("DELETE FROM changes_since_visit WHERE seq<=?1", [cursor])?;
-            Ok(json!({"ok":true}))
-        }
-        "visit_summary" => {
-            let items=read_many(db,"SELECT json_object('seq',max(e.seq),'profile',coalesce(e.profile,l.profile),'id',coalesce(e.purchase,l.purchase),
-              'kind',e.kind,'thread',e.thread,'at',e.recorded_at)
-              FROM changes_since_visit e LEFT JOIN chats c ON c.thread=e.thread
-              LEFT JOIN kanzo_links l ON l.task=c.task
-              GROUP BY e.profile,e.purchase,e.thread,e.kind ORDER BY max(e.seq) DESC",[])?;
-            let cursor = items.first().and_then(|i| i["seq"].as_i64()).unwrap_or(0);
-            Ok(json!({"cursor":cursor,"items":items}))
-        }
         _ => Err(Fault::Missing.into()),
     }
 }

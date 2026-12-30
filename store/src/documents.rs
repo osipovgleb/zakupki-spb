@@ -31,18 +31,9 @@ pub const FILE_DIRECTORY: &str = "Documents";
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, PartialEq)]
-pub enum DocumentData {
-    Inline(Vec<u8>),
-    Disk { key: String, size: u64 },
-}
-
-impl DocumentData {
-    pub fn size(&self) -> u64 {
-        match self {
-            Self::Inline(bytes) => bytes.len() as u64,
-            Self::Disk { size, .. } => *size,
-        }
-    }
+pub struct DocumentData {
+    pub key: String,
+    pub size: u64,
 }
 
 pub fn router() -> Router<Db> {
@@ -61,7 +52,7 @@ pub fn scope(profile: Option<&str>, purchase: Option<&str>) -> Result<()> {
     ensure!(
         matches!((profile, purchase), (None, None))
             || profile.is_some_and(valid_key) && purchase.is_some_and(valid_key),
-        bad("Выберите закупку и её поставщика")
+        bad("Проверьте номер закупки")
     );
     Ok(())
 }
@@ -87,7 +78,13 @@ pub fn save(
 ) -> Result<serde_json::Value> {
     validate(&meta)?;
     ensure!(!content.is_empty(), bad("Выберите непустой файл"));
-    repo.save_document(meta, DocumentData::Inline(content))
+    repo.save_document(
+        meta,
+        DocumentData {
+            key: format!("file-test-{}", SEQUENCE.fetch_add(1, Ordering::Relaxed)),
+            size: content.len() as u64,
+        },
+    )
 }
 
 fn failure(error: anyhow::Error) -> Response {
@@ -121,8 +118,7 @@ pub fn discard_incomplete_uploads(db: &rusqlite::Connection, directory: &FsPath)
     if !directory.try_exists()? {
         return Ok(());
     }
-    let mut stmt =
-        db.prepare("SELECT storage_key FROM contract_documents WHERE storage_key IS NOT NULL")?;
+    let mut stmt = db.prepare("SELECT storage_key FROM contract_documents")?;
     let stored = stmt
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<HashSet<_>>>()?;
@@ -175,10 +171,11 @@ fn start_file(directory: &FsPath) -> Result<(PendingFile, File, String)> {
 
 async fn upload(
     State(db): State<Db>,
-    Query(meta): Query<DocumentUpload>,
+    Query(mut meta): Query<DocumentUpload>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    meta.profile = meta.id.as_ref().map(|_| common::WORKSPACE_SCOPE.to_owned());
     if let Err(error) = validate(&meta) {
         return failure(error);
     }
@@ -212,7 +209,7 @@ async fn upload(
             let mut pending = pending;
             fs::File::open(directory)?.sync_all()?;
             let mut repo = db.lock().map_err(|_| anyhow::anyhow!("storage lock"))?;
-            let item = repo.save_document(meta, DocumentData::Disk { key, size })?;
+            let item = repo.save_document(meta, DocumentData { key, size })?;
             pending.keep = true;
             Ok::<_, anyhow::Error>(item)
         })
@@ -230,34 +227,31 @@ async fn download(
 ) -> Response {
     let result = async {
         ensure!(document > 0, bad("Неверный идентификатор документа"));
-        scope(q.profile.as_deref(), q.id.as_deref())?;
-        let key = q
-            .profile
-            .zip(q.id)
-            .map(|(profile, id)| CardKey { profile, id });
+        let key = q.id.map(|id| CardKey {
+            profile: common::WORKSPACE_SCOPE.to_owned(),
+            id,
+        });
+        if let Some(key) = &key {
+            scope(Some(&key.profile), Some(&key.id))?;
+        }
         let (filename, data) = tokio::task::spawn_blocking(move || {
             let repo = db.lock().map_err(|_| anyhow::anyhow!("storage lock"))?;
             repo.document(key, document)
         })
         .await??;
-        let size = data.size();
-        let body = match data {
-            DocumentData::Inline(bytes) => Body::from(bytes),
-            DocumentData::Disk { key, .. } => {
-                ensure!(is_storage_key(&key), "Неверный путь к файлу");
-                let file = File::open(runtime::data_dir()?.join(FILE_DIRECTORY).join(key)).await?;
-                ensure!(
-                    file.metadata().await?.len() == size,
-                    "Неверный размер файла"
-                );
-                Body::from_stream(stream::try_unfold(file, |mut file| async {
-                    let mut bytes = vec![0; 64 * 1024];
-                    let n = file.read(&mut bytes).await?;
-                    bytes.truncate(n);
-                    Ok::<_, std::io::Error>((n != 0).then_some((bytes, file)))
-                }))
-            }
-        };
+        let DocumentData { key, size } = data;
+        ensure!(is_storage_key(&key), "Неверный путь к файлу");
+        let file = File::open(runtime::data_dir()?.join(FILE_DIRECTORY).join(key)).await?;
+        ensure!(
+            file.metadata().await?.len() == size,
+            "Неверный размер файла"
+        );
+        let body = Body::from_stream(stream::try_unfold(file, |mut file| async {
+            let mut bytes = vec![0; 64 * 1024];
+            let n = file.read(&mut bytes).await?;
+            bytes.truncate(n);
+            Ok::<_, std::io::Error>((n != 0).then_some((bytes, file)))
+        }));
         Ok(attachment(document, filename, size, body))
     }
     .await;

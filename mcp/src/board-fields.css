@@ -1,0 +1,15 @@
+.board-field-settings>form{display:flex;flex-direction:column;gap:inherit}
+.board-field-settings .switch > span{pointer-events:none}
+.board-field-settings .board-field-list{display:grid;gap:7px}
+.board-field-settings .board-field-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(86px,auto) auto;align-items:center;gap:8px}
+.board-field-settings .board-field-row input{min-width:0}
+.board-field-kind{color:var(--muted);font-size:13px}
+.board-field-settings form>.row,.board-field-editor .entity-actions{justify-content:flex-end}
+.board-field-settings [role=status]:empty,.board-field-editor [role=status]:empty{display:none}
+.board-field-summary{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;min-width:0}
+.board-field-summary[hidden]{display:none}
+.board-field-summary .tag{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.row .board-field-summary{margin:0;max-width:45%;flex-wrap:nowrap;overflow:hidden}
+#purchase-dialog .card-field-details{margin-top:14px}
+.settings-pane .setting[hidden]{display:none}
+@media(max-width:600px){.board-field-settings .board-field-row{grid-template-columns:minmax(0,1fr) minmax(68px,auto) auto;gap:5px}}

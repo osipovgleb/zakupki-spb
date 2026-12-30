@@ -1,4 +1,5 @@
 //! The store process is the only owner of the data volume.
+mod board_fields;
 mod chats;
 mod cleanup;
 mod documents;
@@ -38,7 +39,7 @@ impl std::fmt::Display for Fault {
             Self::Conflict => f.write_str(
                 "Версия изменилась. Прочитайте актуальные данные и согласуйте изменения.",
             ),
-            Self::Missing => f.write_str("Профиль или карточка не найдены"),
+            Self::Missing => f.write_str("Закупка или запись не найдена"),
             Self::MissingDocument => f.write_str("Документ не найден у этой закупки"),
         }
     }
@@ -81,9 +82,6 @@ trait Repository: Send {
     ) -> Result<Value>;
     fn context(&self, task: i64) -> Result<Value>;
     fn save_run(&mut self, task: i64, body: Value) -> Result<Value>;
-    fn profiles(&self, offset: u32) -> Result<Value>;
-    fn profile(&self, key: &str) -> Result<Value>;
-    fn save_profile(&mut self, p: Supplier) -> Result<Value>;
     fn prices(&self, p: ProfilePage) -> Result<Value>;
     fn set_prices(&mut self, p: PriceBatch) -> Result<Value>;
     fn feedback(&self, p: ProfilePage) -> Result<Value>;
@@ -156,7 +154,35 @@ fn snapshots(mut body: Value) -> Result<Vec<Snapshot>> {
         .collect()
 }
 
-fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
+fn handle(repo: &mut dyn Repository, op: &str, mut body: Value) -> Result<Value> {
+    let scoped = matches!(
+        op,
+        "card_save"
+            | "card_history"
+            | "board"
+            | "link"
+            | "price_list"
+            | "price_upsert"
+            | "feedback_list"
+            | "feedback_add"
+            | "research_get"
+            | "research_update"
+            | "research_enqueue"
+            | "research_reply"
+            | "research_link"
+            | "purchase_board_add"
+    ) || matches!(
+        op,
+        "notes_search" | "documents" | "document_link" | "purchase_groups"
+    ) && body["id"].is_string();
+    if let Some(fields) = body.as_object_mut() {
+        if !cfg!(test) {
+            fields.remove("profile");
+        }
+        if scoped && !fields.get("profile").is_some_and(Value::is_string) {
+            fields.insert("profile".to_owned(), json!(common::WORKSPACE_SCOPE));
+        }
+    }
     macro_rules! decode {
         ($t:ty) => {
             serde_json::from_value::<$t>(body).map_err(bad)?
@@ -171,6 +197,10 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
             return repo.schedules(decode!(schedules::Operation));
         }
         "cleanup_preview" if runtime::DESKTOP => return repo.inventory(),
+        "board_field_layouts"
+        | "board_field_layout_save"
+        | "board_field_values"
+        | "board_field_values_save" => return repo.team(op, body),
         "knowledge_get"
         | "knowledge_save"
         | "notes_search"
@@ -178,8 +208,6 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         | "note_save"
         | "note_move"
         | "note_delete"
-        | "visit_summary"
-        | "visit_read"
         | "purchase_groups"
         | "purchase_board_add"
         | "purchase_board_remove"
@@ -195,14 +223,14 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
             return repo.feed(op, body);
         }
         "research_get" | "research_board" | "research_update" | "research_enqueue"
-        | "research_reply" => {
+        | "research_reply" | "research_link" => {
             return repo.research(op, body);
         }
         "workspace_search" => {
             let q = decode!(WorkspaceSearch);
             ensure!(
                 q.query.chars().count() <= 200 && q.profile.as_deref().is_none_or(valid_key),
-                bad("Проверьте запрос и поставщика")
+                bad("Проверьте поисковый запрос")
             );
             return repo.search(q);
         }
@@ -210,10 +238,8 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         "agents" => {
             let mut list = repo.settings("agent")?;
             for item in list["items"].as_array_mut().unwrap() {
-                *item = json!({"name":item["name"],"revision":item["revision"],"role":item["role"],
-                    "model":item["model"],"options":item["options"],
-                    "skills":item["skills"].as_array().map_or(0, Vec::len),
-                    "has_knowledge":item["knowledge"].as_str().is_some_and(|s| !s.is_empty())});
+                *item = json!({"name":item["name"],"revision":item["revision"],
+                    "model":item["model"],"options":item["options"]});
             }
             return Ok(list);
         }
@@ -234,32 +260,16 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
                 required(&a.name, 80)
                     && required(&a.prompt, 8000)
                     && a.model.len() <= 180
-                    && a.role.chars().count() <= 80
                     && a.options.valid(),
                 bad("Проверьте имя и инструкции агента")
             );
-            let mut names = std::collections::HashSet::new();
-            ensure!(
-                a.skills.len() <= 20
-                    && a.skills.iter().all(|s| required(&s.name, 80)
-                        && required(&s.instructions, 8000)
-                        && names.insert(s.name.trim().to_lowercase())),
-                bad(
-                    "Укажите разные названия и инструкции для каждого навыка. Всего до 20 навыков."
-                )
-            );
-            let data = json!(a);
-            ensure!(
-                serde_json::to_vec(&data)?.len() <= 56 * 1024,
-                bad("Сократите инструкции и знания агента до 56 КБ")
-            );
-            return repo.save_setting("agent", data);
+            return repo.save_setting("agent", json!(a));
         }
         "views" => return repo.settings("view"),
         "role_save" => {
             let r = decode!(Role);
             ensure!(
-                required(&r.name, 80) && r.model.len() <= 180 && required(&r.prompt, 8000),
+                required(&r.name, 80) && required(&r.prompt, 8000),
                 bad("Проверьте имя и базовый промпт роли")
             );
             return repo.save_setting("role", json!(r));
@@ -293,15 +303,6 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         }
         _ => {}
     }
-    if !matches!(
-        op,
-        "observe" | "history" | "profiles" | "documents" | "document_link"
-    ) {
-        ensure!(
-            body["profile"].as_str().is_some_and(valid_key),
-            bad("Нужен ключ profile из латинских букв, цифр, точки, дефиса или подчёркивания")
-        );
-    }
     if matches!(
         op,
         "card_save" | "card_history" | "history" | "feedback_add"
@@ -312,16 +313,6 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         );
     }
     match op {
-        "profiles" => repo.profiles(decode!(Page).offset),
-        "profile_get" => repo.profile(&decode!(ProfileKey).profile),
-        "profile_save" => {
-            let p = decode!(Supplier);
-            ensure!(
-                required(&p.name, 160) && p.preferences.len() <= 8192,
-                bad("Проверьте название и предпочтения")
-            );
-            repo.save_profile(p)
-        }
         "price_list" => repo.prices(decode!(ProfilePage)),
         "price_upsert" => {
             let batch = decode!(PriceBatch);
@@ -385,9 +376,14 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
             let c = decode!(Card);
             ensure!(
                 required(&c.title, 500)
-                    && valid_url(&c.url)
+                    && (valid_url(&c.url) || (c.url.is_empty() && c.id.starts_with("manual-")))
                     && c.decision_url.as_deref().is_none_or(valid_url),
                 bad("Нужны название и полноценные HTTP(S)-ссылки без учётных данных")
+            );
+            ensure!(
+                c.delivery_date.as_ref().is_none_or(|date| date.len() == 10
+                    && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()),
+                bad("Проверьте дату доставки")
             );
             ensure!(
                 c.stage != Stage::Completed || c.result.is_some(),

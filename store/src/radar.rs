@@ -34,16 +34,13 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
         }
         "feed_configure" => {
             let minutes = v["minutes"].as_i64().ok_or_else(|| bad("Нужен интервал"))?;
-            let target = v["target"]
-                .as_i64()
-                .ok_or_else(|| bad("Нужна целевая рентабельность"))?;
             ensure!(
-                (minutes == 0 || (5..=1440).contains(&minutes)) && (0..=1000).contains(&target),
-                bad("Интервал от 5 до 1440 минут или 0. Цель от 0 до 1000%.")
+                minutes == 0 || (5..=1440).contains(&minutes),
+                bad("Интервал от 5 до 1440 минут или 0.")
             );
             let changed = db.execute(
-                "UPDATE feed SET minutes=?1,target=?2,revision=revision+1 WHERE revision=?3",
-                params![minutes, target, v["revision"].as_i64()],
+                "UPDATE feed SET minutes=?1,revision=revision+1 WHERE revision=?2",
+                params![minutes, v["revision"].as_i64()],
             )?;
             ensure!(changed == 1, Fault::Conflict);
         }
@@ -52,7 +49,7 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     }
     let mut status: Value = serde_json::from_str(&db.query_row(
         "SELECT json_object(
-        'minutes',minutes,'target',target,'revision',revision,
+        'minutes',minutes,'revision',revision,
         'attempted',attempted,'refreshed',refreshed,'warning',warning,
         'due',minutes>0 AND (attempted=0 OR attempted+minutes*60<=?1)) FROM feed",
         [now],
@@ -68,8 +65,7 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     Ok(status)
 }
 
-// Divide only once, rounding the spending limit down to the nearest kopeck.
-fn forecast(e: &Estimate, target: u32) -> Result<Value> {
+fn forecast(e: &Estimate) -> Result<Option<Value>> {
     ensure!(
         e.total > 0
             && e.priced <= e.total
@@ -79,20 +75,20 @@ fn forecast(e: &Estimate, target: u32) -> Result<Value> {
             && (e.priced == 0 || e.cost_kopecks > 0),
         bad("Проверьте количество позиций, цену оферты и затраты")
     );
-    let remaining = (e.bid_kopecks * 100 / (100 + target as u64)) as i64 - e.cost_kopecks as i64;
-    let mut result = json!({"target":target,"remaining_kopecks":remaining});
-    if e.total == e.priced && e.overhead_included {
-        let profit = e.bid_kopecks as i64 - e.cost_kopecks as i64;
-        result["profit_kopecks"] = json!(profit);
-        result["roi"] = json!(profit as f64 * 100.0 / e.cost_kopecks as f64);
+    if e.total != e.priced || !e.overhead_included {
+        return Ok(None);
     }
-    Ok(result)
+    let profit = e.bid_kopecks as i64 - e.cost_kopecks as i64;
+    Ok(Some(json!({
+        "profit_kopecks": profit,
+        "roi": profit as f64 * 100.0 / e.cost_kopecks as f64,
+    })))
 }
 const LATEST:&str="SELECT r.body,r.recorded_at,
-    json_extract(c.body,'$.title'),json_extract(c.body,'$.url'),json_extract(p.body,'$.name'),
+    json_extract(c.body,'$.title'),json_extract(c.body,'$.url'),
     (SELECT json_group_array(json_object('project',l.project,'task',l.task,'profile',l.profile,'id',l.purchase))
      FROM purchase_locations l WHERE l.source_key=i.source_key), i.source_key
-    FROM research r JOIN profiles p USING(profile)
+    FROM research r
     JOIN purchase_identities i ON i.profile=r.profile AND i.purchase=r.purchase
     JOIN cards c ON c.profile=r.profile AND c.purchase=r.purchase AND c.revision=(
        SELECT max(n.revision) FROM cards n WHERE n.profile=r.profile AND n.purchase=r.purchase)
@@ -101,23 +97,20 @@ const LATEST:&str="SELECT r.body,r.recorded_at,
     ORDER BY r.recorded_at DESC,r.profile,r.purchase";
 
 fn latest(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<Vec<Value>> {
-    let target = db.query_row("SELECT target FROM feed", [], |r| r.get::<_, u32>(0))?;
     let mut stmt = db.prepare(LATEST)?;
     let mut rows = stmt.query(params![profile, id])?;
     let mut out = vec![];
     while let Some(row) = rows.next()? {
         let mut item: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
-        for (i, name) in ["recorded_at", "title", "url", "supplier"]
-            .iter()
-            .enumerate()
-        {
+        for (i, name) in ["recorded_at", "title", "url"].iter().enumerate() {
             item[*name] = json!(row.get::<_, String>(i + 1)?);
         }
-        item["links"] = serde_json::from_str(row.get_ref(5)?.as_str()?)?;
-        item["source_key"] = json!(row.get::<_, String>(6)?);
+        item["links"] = serde_json::from_str(row.get_ref(4)?.as_str()?)?;
+        item["source_key"] = json!(row.get::<_, String>(5)?);
         if !item["estimate"].is_null() {
-            item["forecast"] =
-                forecast(&serde_json::from_value(item["estimate"].clone())?, target)?;
+            item["forecast"] = json!(forecast(&serde_json::from_value(
+                item["estimate"].clone()
+            )?)?);
         }
         out.push(item);
     }
@@ -148,7 +141,47 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             history.push(entry);
         }
         item["history"] = json!(history);
+        item["related_purchases"] = json!(super::sqlite::read_many(&tx,
+            "SELECT c.body, c.recorded_at FROM research_links r JOIN cards c
+             ON c.profile=r.profile AND c.purchase=r.related
+             WHERE r.profile=?1 AND r.purchase=?2 AND c.revision=(
+               SELECT max(n.revision) FROM cards n WHERE n.profile=c.profile AND n.purchase=c.purchase
+             ) ORDER BY c.recorded_at DESC,c.purchase",
+            params![profile,id])?);
         return Ok(item);
+    }
+    if op == "research_link" {
+        old.ok_or(Fault::Missing)?;
+        let related = v["related"]
+            .as_str()
+            .filter(|s| valid_key(s) && *s != id)
+            .ok_or_else(|| bad("Выберите другую закупку"))?;
+        match v["linked"].as_bool() {
+            Some(true) => {
+                let stage: String = tx.query_row(
+                    "SELECT stage FROM cards WHERE profile=?1 AND purchase=?2 ORDER BY revision DESC LIMIT 1",
+                    params![profile,related], |row| row.get(0),
+                ).optional()?.ok_or(Fault::Missing)?;
+                ensure!(
+                    common::on_purchases_board(&stage),
+                    bad("Выберите карточку с доски «Закупки»")
+                );
+                tx.execute(
+                    "INSERT INTO research_links(profile,purchase,related) VALUES(?1,?2,?3)
+                            ON CONFLICT DO NOTHING",
+                    params![profile, id, related],
+                )?;
+            }
+            Some(false) => {
+                tx.execute(
+                    "DELETE FROM research_links WHERE profile=?1 AND purchase=?2 AND related=?3",
+                    params![profile, id, related],
+                )?;
+            }
+            None => return Err(bad("Укажите действие для связи").into()),
+        }
+        tx.commit()?;
+        return Ok(json!({"id":id,"related":related,"linked":v["linked"]}));
     }
     let data = if op == "research_reply" {
         let old = old.ok_or(Fault::Missing)?;
@@ -257,7 +290,7 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
                     bad("Цена оферты выше начальной цены лота")
                 );
             }
-            forecast(&estimate, 0)?["profit_kopecks"].is_number()
+            forecast(&estimate)?.is_some()
         };
         ensure!(
             change.phase != Phase::Ready || complete,

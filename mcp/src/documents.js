@@ -33,20 +33,20 @@
       if (button.disabled) return;
       if (!file || !file.size) { status.textContent = 'Выберите непустой файл.'; return; }
       if (file.size > maximum) { status.textContent = 'Размер документа не должен превышать 1 ГиБ.'; return; }
-      const key = {profile:form.dataset.profile,id:form.dataset.purchase};
+      const purchase = form.dataset.purchase;
       const query = new URLSearchParams({filename:file.name,kind:form.elements.namedItem('kind').value});
-      if (key.profile && key.id) { query.set('profile',key.profile); query.set('id',key.id); }
+      if (purchase) query.set('id',purchase);
       button.disabled = true; status.textContent = 'Документ сохраняется…';
       try {
         const response = await fetch('/contracts/upload?' + query, {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
         const value = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(value.error || (response.status === 413 ? 'Размер документа не должен превышать 1 ГиБ.' : 'Не удалось сохранить документ.'));
-        if (form.dataset.profile === key.profile && form.dataset.purchase === key.id) {
+        if (form.dataset.purchase === purchase) {
           input.value = ''; status.textContent = 'Документ сохранён.';
           await onSaved(value);
         }
       } catch (error) {
-        if (form.dataset.profile === key.profile && form.dataset.purchase === key.id) status.textContent = /[А-Яа-яЁё]/.test(error.message) ? error.message : 'Нет связи с хранилищем. Повторите попытку.';
+        if (form.dataset.purchase === purchase) status.textContent = /[А-Яа-яЁё]/.test(error.message) ? error.message : 'Нет связи с хранилищем. Повторите попытку.';
       } finally { button.disabled = false; }
     });
   }

@@ -10,6 +10,12 @@ use tokio::sync::Mutex;
 pub use common::runtime::KANZO;
 static PUBLISH: Mutex<()> = Mutex::const_new(());
 
+fn purchase_work_stage(group: &Value) -> Option<&str> {
+    group["purchase"]["stage"]
+        .as_str()
+        .filter(|stage| common::on_purchases_board(stage))
+}
+
 pub fn hidden_purchase_tasks(groups: &Value) -> HashSet<i64> {
     let mut hidden = HashSet::new();
     for group in groups["items"].as_array().into_iter().flatten() {
@@ -40,7 +46,11 @@ fn board_list(projects: &Value, group: Option<&Value>) -> Result<Value> {
     let mut boards = vec![
         json!({"kind":"notes","name":"Мои заметки","tool":null}),
         research,
+        json!({"kind":"primary","name":"Закупки","project":"zakupki","tool":null}),
     ];
+    if let Some(group) = group {
+        boards[2]["linked"] = json!(purchase_work_stage(group).is_some());
+    }
     for p in projects["projects"]
         .as_array()
         .context("Нет списка досок")?
@@ -49,8 +59,7 @@ fn board_list(projects: &Value, group: Option<&Value>) -> Result<Value> {
         let mut board =
             json!({"kind":"custom","name":p["name"],"project":slug,"tool":"project_link"});
         if slug == "zakupki" {
-            board["kind"] = json!("primary");
-            board["tool"] = json!("kanzo_publish");
+            continue;
         }
         if let Some(group) = group {
             let link = group["links"]
@@ -183,7 +192,7 @@ impl Gateway {
         self.post(
             STORE,
             "purchase_board_add",
-            json!({"profile":key["profile"],"id":key["id"],"project":project}),
+            json!({"id":key["id"],"project":project}),
         )
         .await
     }
@@ -191,11 +200,7 @@ impl Gateway {
     async fn publish_primary(&self, mut key: Value) -> Result<Value> {
         let project = "zakupki";
         let current = self
-            .post(
-                STORE,
-                "link",
-                json!({"profile":key["profile"],"id":key["id"],"project":project}),
-            )
+            .post(STORE, "link", json!({"id":key["id"],"project":project}))
             .await?;
         if let Some(id) = current["task"].as_i64() {
             let check = self
@@ -213,13 +218,12 @@ impl Gateway {
                     .iter()
                     .find(|link| link["task"] == id && link["project"] == project)
             }) {
-                key = json!({"profile":link["profile"],"id":link["id"]});
+                key = json!({"id":link["id"]});
             }
         }
         let history = self.post(STORE, "card_history", &key).await?;
         let c = &history["items"][0];
         let id = c["id"].as_str().context("id")?;
-        let profile = c["profile"].as_str().context("profile")?;
         let result = response(self.client.get(format!("{KANZO}/api/projects"))).await?;
         if !result["projects"]
             .as_array()
@@ -230,11 +234,11 @@ impl Gateway {
             response(
                 self.client
                     .post(format!("{KANZO}/api/projects"))
-                    .json(&json!({"slug":"zakupki","name":"Закупки Петербурга"})),
+                    .json(&json!({"slug":"zakupki","name":"Закупки"})),
             )
             .await?;
         }
-        let tag = format!("Закупка {profile}/{id}");
+        let tag = format!("Закупка {id}");
         let marker = format!("{tag}\n");
         let existing = response(self.client.get(format!("{KANZO}/api/board")).query(&[
             ("project", project),
@@ -265,7 +269,7 @@ impl Gateway {
         self.post(
             STORE,
             "link",
-            json!({"profile":profile,"id":id,"task":num,"project":project,"replaces":current["task"]}),
+            json!({"id":id,"task":num,"project":project,"replaces":current["task"]}),
         )
         .await
     }
@@ -276,19 +280,52 @@ impl Gateway {
             .find(|(name, _)| name == "project")
             .map(|(_, value)| value.into_owned())
             .unwrap_or_else(|| "all".into());
-        let mut board = response(self.client.get(url.clone())).await?;
+        let mut upstream = url.clone();
+        if project == "zakupki" {
+            let filters: Vec<_> = url
+                .query_pairs()
+                .filter(|(key, _)| key != "project" && key != "done")
+                .collect();
+            upstream
+                .query_pairs_mut()
+                .clear()
+                .extend_pairs([("project", "all"), ("done", "all")])
+                .extend_pairs(filters);
+        }
+        let mut board = response(self.client.get(upstream)).await?;
         let groups = self.post(STORE, "purchase_groups", json!({})).await?;
         let archived = hidden_purchase_tasks(&groups);
         let groups = groups["items"].as_array().context("Нет списка закупок")?;
         let mut placements: HashMap<&str, HashSet<i64>> = HashMap::new();
+        let mut purchase_work = HashMap::new();
         for group in groups {
             let links = group["links"].as_array().context("Нет привязок закупки")?;
             for link in links {
                 if let (Some(name), Some(task)) = (link["project"].as_str(), link["task"].as_i64())
-                    && name != "zakupki"
                 {
-                    placements.entry(name).or_default().insert(task);
+                    if name != "zakupki" {
+                        placements.entry(name).or_default().insert(task);
+                    } else if let Some(stage) = purchase_work_stage(group) {
+                        purchase_work.insert(task, (stage, &group["purchase"]));
+                    }
                 }
+            }
+        }
+        if let Some(projects) = board["projects"].as_array_mut() {
+            let open = purchase_work
+                .values()
+                .filter(|(stage, _)| !matches!(*stage, "completed" | "lost"))
+                .count();
+            let total = purchase_work.len();
+            if let Some(existing) = projects.iter_mut().find(|item| item["slug"] == "zakupki") {
+                existing["name"] = json!("Закупки");
+                existing["open"] = json!(open);
+                existing["total"] = json!(total);
+            } else {
+                projects.insert(
+                    0,
+                    json!({"slug":"zakupki","name":"Закупки","open":open,"total":total,"repos":[]}),
+                );
             }
         }
         let mut primary_url = reqwest::Url::parse(&format!("{KANZO}/api/board"))?;
@@ -322,6 +359,22 @@ impl Gateway {
         }
         let tasks = board["tasks"].as_array_mut().context("Нет списка задач")?;
         tasks.retain(|task| !task["id"].as_i64().is_some_and(|id| archived.contains(&id)));
+        if project == "zakupki" {
+            tasks.retain_mut(|task| {
+                let Some((stage, purchase)) =
+                    task["id"].as_i64().and_then(|id| purchase_work.get(&id))
+                else {
+                    return false;
+                };
+                task["purchase_stage"] = json!(stage);
+                task["purchase_details"] = json!({
+                    "id":purchase["id"],
+                    "price_kopecks":purchase["price_kopecks"],
+                    "delivery_date":purchase["delivery_date"],
+                });
+                true
+            });
+        }
         if let Some(included) = placements.get(project.as_str()) {
             let filters: Vec<_> = url
                 .query_pairs()

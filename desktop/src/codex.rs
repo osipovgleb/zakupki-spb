@@ -145,10 +145,10 @@ impl Codex {
                 .as_array()
                 .context("Нет инструментов MCP")?
                 .len();
-            let profiles = send(3, "tools/call", json!({"name":"profiles","arguments":{}}))?;
+            let board = send(3, "tools/call", json!({"name":"board","arguments":{}}))?;
             ensure!(
-                profiles["structuredContent"]["items"].is_array(),
-                "Не удалось прочитать профили"
+                board["structuredContent"]["items"].is_array(),
+                "Не удалось прочитать список закупок"
             );
             Ok(count)
         })();
@@ -169,7 +169,7 @@ pub fn action(window: &tauri::WebviewWindow, id: &str) -> Result<()> {
     match id {
         "connect" if !connected => {
             let text = format!(
-                "Добавить MCP-сервер zakaz-spb в настройки Codex?\n\n{} stdio\n\nCodex сможет читать и изменять данные всех профилей и задач, пока приложение открыто.",
+                "Добавить MCP-сервер zakaz-spb в настройки Codex?\n\n{} stdio\n\nCodex сможет читать и изменять закупки, задачи и другие данные приложения, пока приложение открыто.",
                 cli.adapter.display()
             );
             if !confirm(window, &text, "Подключить") {
@@ -204,7 +204,9 @@ pub fn action(window: &tauri::WebviewWindow, id: &str) -> Result<()> {
     notice(
         window,
         "Связь с приложением проверена",
-        &format!("MCP отвечает. Доступно инструментов — {count}. Профили читаются.\n\n{status}"),
+        &format!(
+            "MCP отвечает. Доступно инструментов — {count}. Список закупок доступен.\n\n{status}"
+        ),
     );
     Ok(())
 }

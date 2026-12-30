@@ -5,17 +5,9 @@ use axum::{Router, http::Uri, response::Redirect, routing::get};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const DEFAULT_PROFILE: &str = "local";
-
 pub fn router() -> Router {
-    let mut app = Router::new();
-    for path in [
-        "/purchases",
-        "/contracts",
-        "/suppliers",
-        "/profile",
-        "/edit",
-    ] {
+    let mut app = Router::new().route("/purchases", get(|| async { Redirect::to("/#zakupki") }));
+    for path in ["/contracts", "/edit"] {
         app = app.route(path, get(reopen));
     }
     app
@@ -26,89 +18,27 @@ async fn reopen(uri: Uri) -> Redirect {
     Redirect::to(&format!("/?section={dest}{tail}"))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SupplierForm {
-    #[serde(default)]
-    profile: Option<String>,
-    name: String,
-    preferences: String,
-    revision: u32,
-}
-pub async fn supplier(g: &Gateway, v: Value) -> Result<Value> {
-    let a: SupplierForm = serde_json::from_value(v)?;
-    let mut record = if let Some(profile) = a.profile {
-        let data = g
-            .post(STORE, "profile_get", json!({"profile":profile}))
-            .await?;
-        ensure!(
-            data["revision"] == a.revision,
-            "Поставщик изменился. Откройте запись заново."
-        );
-        data
-    } else {
-        ensure!(a.revision == 0, "Для создания нужна нулевая версия");
-        let key = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        json!({"profile":format!("supplier-{key}"),"selection":{},"revision":0})
-    };
-    record["name"] = json!(a.name.trim());
-    record["preferences"] = json!(a.preferences);
-    g.dispatch("profile_save", record).await
-}
-
 pub async fn save(g: &Gateway, v: Value) -> Result<Value> {
     let form: Edit = serde_json::from_value(v)?;
     let card = build_card(&form)?;
-    ensure_profile(g, &form.profile).await?;
     let mut saved = g.dispatch("card_save", card).await?;
-    let key = json!({"profile":saved["profile"],"id":saved["id"]});
+    let key = json!({"id":saved["id"]});
     if let Ok(link) = g.post(STORE, "link", key).await {
         saved["task"] = link["task"].clone();
     }
     Ok(saved)
 }
 
-pub(super) async fn ensure_profile(g: &Gateway, key: &str) -> Result<()> {
-    ensure!(!key.is_empty(), "Выберите список закупок");
-    match g.dispatch("profile_get", json!({"profile":key})).await {
-        Ok(_) => return Ok(()),
-        Err(error) if key == DEFAULT_PROFILE && error.to_string().starts_with("404:") => {}
-        Err(error) => return Err(error),
-    }
-    let profiles = g.dispatch("profiles", json!({})).await?;
-    if !profiles["items"]
-        .as_array()
-        .is_some_and(|items| items.is_empty())
-    {
-        g.dispatch("profile_get", json!({"profile":key})).await?;
-        return Ok(());
-    }
-    // Create the default only for a validated first purchase, never on page load.
-    match g
-        .dispatch(
-            "profile_save",
-            json!({"profile":key,"name":"Закупки","selection":{},"revision":0}),
-        )
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(error) if error.to_string().starts_with("409:") => {
-            g.dispatch("profile_get", json!({"profile":key})).await?;
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
-}
-
 #[derive(Deserialize)]
 struct Edit {
-    profile: String,
     revision: u32,
     id: String,
     title: String,
     url: String,
+    #[serde(default)]
+    price: String,
+    #[serde(default)]
+    delivery_date: String,
     stage: common::Stage,
     decision: String,
     decision_url: String,
@@ -166,7 +96,9 @@ fn build_card(a: &Edit) -> Result<Value> {
             })
     };
     ensure!(
-        !a.title.trim().is_empty() && a.title.chars().count() <= 500 && valid_url(&a.url),
+        !a.title.trim().is_empty()
+            && a.title.chars().count() <= 500
+            && (valid_url(&a.url) || (a.url.is_empty() && id.starts_with("manual-"))),
         "Укажите название и корректную ссылку на закупку"
     );
     for value in [&a.decision_url, &a.evidence_url]
@@ -192,7 +124,8 @@ fn build_card(a: &Edit) -> Result<Value> {
         "Укажите фактический результат договора"
     );
     Ok(
-        json!({"profile":a.profile,"id":id,"title":a.title,"url":a.url,"revision":a.revision,"stage":a.stage,"decision":a.decision,"decision_url":optional(&a.decision_url),"result":result}),
+        json!({"id":id,"title":a.title,"url":a.url,"revision":a.revision,"stage":a.stage,"decision":a.decision,"decision_url":optional(&a.decision_url),"result":result,
+            "price_kopecks":cents(&a.price)?,"delivery_date":optional(&a.delivery_date)}),
     )
 }
 

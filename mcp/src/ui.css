@@ -3,30 +3,51 @@
 #list-tools .pick span{position:static;transform:none;padding-left:12px}
 #list-tools .pick select:is(#list-sort,#list-group){padding-left:8px;min-width:0}
 @media(max-width:1350px){#list-tools .pick span{display:none}#list-tools .pick select:is(#list-sort,#list-group){padding-left:12px}}
-#task-tools,#purchase-dialog .p-head{display:flex;align-items:center;gap:6px}
-#task-tools a,#task-tools button,#purchase-dialog button{
-  font:inherit;font-size:13px;font-weight:500;color:var(--text);padding:7px 11px;border-radius:8px;border:0;
-  background:var(--field);white-space:nowrap;text-decoration:none;cursor:pointer;line-height:1.25
-}
-#task-tools button,#purchase-dialog .do{background:var(--accent);color:var(--accent-text)}
-#task-tools button:hover {background:var(--active)}
+#task-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 #panel [data-prop="human"],main .human-mark{display:none}
-#task-tools button:hover,#purchase-dialog .do:hover {opacity:.8}
-#purchase-dialog {width:min(490px,94vw);box-sizing:border-box;background:var(--panel);color:var(--text);box-shadow:var(--shadow);border:1px solid var(--border);border-radius:18px;padding:22px;max-height:90vh;overflow:auto}
-#purchase-dialog::backdrop {background:#0f172a55}
-#purchase-dialog .p-head {font-size:19px;justify-content:space-between}
-#purchase-dialog label {display:grid;gap:6px;font-size:13px;margin-top:14px;color:var(--muted)}
-#purchase-dialog :is(input,select,textarea){box-sizing:border-box;width:100%;padding:10px;background:var(--field);color:var(--text);font:inherit;font-size:14px;border-radius:8px;border:1px solid var(--border)}
-#purchase-dialog p,#purchase-dialog summary,#purchase-message {font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
-#purchase-message:not(:empty),#purchase-dialog details{margin-top:14px}
-#purchase-dialog .do {padding:11px 18px}
-#purchase-dialog button:disabled{opacity:.45;cursor:default}
+
+/* Match Kanzo's #filter in workspace headers and the purchase feed. */
+:is(#catalog,#team-page) header .info{flex-basis:auto}
+.workspace-filter{width:180px;max-width:100%;height:35px;padding:0 14px;border:1px solid var(--border);border-radius:99px;background:transparent;font:inherit;font-size:13px;outline:none}
+.workspace-filter:focus{border-color:var(--link)}
+.workspace-filter::placeholder{color:var(--faint)}
+@media(max-width:700px){header .workspace-filter{order:1;flex:1 0 100%}}
+
+/* Use Kanzo's dialog-window, settings-head, field, btn and ghost controls. */
+#purchase-dialog{display:block;width:min(520px,94vw);max-height:90vh;padding:0;color:inherit;overflow:auto;overscroll-behavior:contain}
+#purchase-dialog:not([open]){display:none}
+#purchase-dialog::backdrop{background:rgba(0,0,0,.45)}
+#purchase-dialog .p-head{position:sticky;top:0;z-index:2;background:var(--panel);gap:8px;overflow-wrap:anywhere}
+#purchase-body{padding:0 22px 18px;overflow-wrap:anywhere}
+#purchase-dialog label:not(.setting),#task-document-upload label{display:grid;min-width:0;gap:6px;font-size:13px;margin-top:12px;color:var(--muted)}
+:is(#purchase-dialog,#task-document-upload) .field{min-width:0;max-width:100%;font-size:14px;color:var(--text)}
+:is(#purchase-dialog,#task-document-upload) .field:focus-visible{box-shadow:inset 0 0 0 1px var(--muted)}
+#purchase-dialog :where(textarea){resize:vertical}
+#purchase-dialog :is(p,summary),#purchase-message,#task-documents :is(p,small){font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+#purchase-dialog p:not(:empty),#purchase-dialog details{margin-top:12px}
+#purchase-message:not(:empty){padding:0 22px 18px}
 #purchase-dialog summary{cursor:pointer}
-#task-tools{flex-wrap:wrap}
+#purchase-dialog summary:is(:hover,:focus-visible){color:var(--text)}
+#purchase-dialog button:disabled,#task-document-upload button:disabled{opacity:.5;cursor:default}
+#purchase-dialog form>.entity-actions{justify-content:flex-end}
+#purchase-dialog form>.entity-actions .primary{order:1}
+#task-documents p{margin:8px 0}
+#task-documents .document-list{list-style:none;padding:0;margin:0}
+#task-documents li{padding:0 0 12px;overflow-wrap:anywhere}
+#task-documents small{display:block;margin-top:2px}
+#task-documents a{color:var(--link);text-decoration:none}
+#task-documents a:hover{text-decoration:underline}
+.file-picker{display:flex;align-items:center;gap:10px;position:relative;min-width:0;color:var(--text)}
+.file-picker .btn{flex:none;font-size:14px}
+.file-picker .file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.file-picker input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.file-picker:has(input:invalid) .file-name{display:none}
+.file-picker:is(:hover,:focus-within) .btn{background:var(--active)}
+#task-document-upload button{margin-top:12px}
+#purchase-dialog details>.file-picker{margin-top:8px}
 /* This board is not reachable by LAN guests and cannot install itself or self-update. */
 #network,#install,#update,#update-shared {display:none!important}
-#task-tools button:hover{background:var(--accent)}
 #columns .empty a{display:inline-flex;text-decoration:none;margin-top:10px}#columns .empty img{margin-bottom:8px}#columns .empty p{line-height:1.55}
 /* Russian sentence case is supplied by the dictionary. */
 .column h2,.bulk select,.props select,#list h2{text-transform:none!important}
-#task-documents{border-top:1px solid var(--border);padding-top:18px;margin-top:20px}#task-documents h3{font-size:15px;margin:0 0 12px}#task-documents p,#task-documents small{font-size:13px;color:var(--muted);line-height:1.5}#task-documents .document-list{list-style:none;padding:0;margin:0 0 16px}#task-documents li{padding:10px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}#task-documents small{display:block;margin-top:4px}#task-documents a{color:var(--text);font-size:13px}#task-document-upload{border-top:1px solid var(--border);margin-top:18px;padding-top:8px}#task-document-upload label{display:grid;gap:6px;color:var(--muted);font-size:13px;margin:12px 0}#task-document-upload input,#task-document-upload select{box-sizing:border-box;max-width:100%;padding:9px;border:1px solid var(--border);border-radius:8px;background:var(--field);color:var(--text);font:inherit}#task-document-upload button{border:0;border-radius:8px;background:var(--accent);color:var(--accent-text);padding:9px 14px;font:inherit;font-size:13px;cursor:pointer}#task-document-upload button:disabled{opacity:.5;cursor:wait}
+#settings-dialog :is(.settings-pane[data-section="board"],.board-field-settings form,.procurement-settings form)>.setting:first-child{border-top:0;padding-top:0}

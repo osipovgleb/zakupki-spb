@@ -6,14 +6,14 @@ const vm=require('node:vm');
 const view=vm.createContext({});
 vm.runInContext(readFileSync(resolve(__dirname,'../src/work.js'),'utf8'),view);
 
-const a={profile:'one',id:'42',phase:'pricing',links:[{project:'pens',task:8},{project:'zakupki',task:3}]};
-const b={profile:'two',id:'42',phase:'ready',links:[{project:'zakupki',task:4}]};
+const a={id:'42',phase:'pricing',links:[{project:'pens',task:8},{project:'zakupki',task:3}]};
+const b={id:'44',phase:'ready',links:[{project:'zakupki',task:4}]};
 const tasks=Object.freeze([
   {id:8,status:'doing'}, {id:4,status:'done'}, {id:9,status:'todo'},
   {id:3,status:'review',tags:['office'],comments:2,priority:1}
 ].map(t=>Object.freeze(t)));
 
-test('pinned research keeps the original Kanzo cards in board order, one per profile and purchase',()=>{
+test('pinned research keeps the original Kanzo cards in board order, one per purchase',()=>{
   const index=view.researchIndex([a,b]);
   const rows=view.researchTasks(tasks,index);
   assert.deepEqual(rows.map(t=>t.id),[4,3]);
@@ -22,39 +22,21 @@ test('pinned research keeps the original Kanzo cards in board order, one per pro
   assert.equal(index.byTask.get(3),a);
   assert.equal(index.byTask.get(9),undefined);
   assert.equal(tasks.length,4);
-});
-
-test('native filters, supplier and phase intersect without promoting a secondary task',()=>{
-  const index=view.researchIndex([a,b]);
-  assert.deepEqual(view.researchTasks(tasks,index,'one','pricing'),[tasks[3]]);
-  assert.deepEqual(view.researchTasks(tasks,index,'two','pricing'),[]);
-  assert.deepEqual(view.researchTasks(tasks.slice(0,2),index,'one'),[]);
-  assert.deepEqual(view.researchTasks(tasks,index,'','ready'),[tasks[1]]);
   assert.deepEqual(view.researchTasks(tasks,view.researchIndex([])),[]);
 });
 
 test('refresh picks up a new task link and research phase without changing Kanzo status',()=>{
   const updated={...a,phase:'checking',links:[{project:'zakupki',task:9}]};
   const index=view.researchIndex([updated,{...b,links:[]}]);
-  assert.deepEqual(view.researchTasks(tasks,index,'','checking'),[tasks[2]]);
+  assert.deepEqual(view.researchTasks(tasks,index,'checking'),[tasks[2]]);
   assert.equal(tasks[2].status,'todo');
   assert.equal(index.byTask.has(3),false);
-});
-
-test('one procurement stays on one card when researched for two suppliers',()=>{
-  const first={...a,source_key:'estore:42',links:[{project:'zakupki',task:3,profile:'one',id:'42'}]};
-  const second={...b,source_key:first.source_key,links:first.links};
-  const index=view.researchIndex([second,first]);
-  assert.deepEqual(view.researchTasks(tasks,index),[tasks[3]]);
-  assert.deepEqual(view.researchTasks(tasks,index,'two','ready'),[tasks[3]]);
-  assert.equal(view.researchVariant(index,3,'',''),first);
-  assert.equal(view.researchVariant(index,3,'two','ready'),second);
 });
 
 test('dropping a feed row saves it first, adding it to a custom board does not launch research',async()=>{
   const calls=[];
   const call=async (op,input)=>{calls.push([op,JSON.parse(JSON.stringify(input))]);return {task:7};};
-  const key={profile:'one',id:'42'};
+  const key={id:'42'};
   const feed={...key,from_feed:true,title:'Public'};
   await view.placePurchase(call,feed,{project:'pens'});
   assert.deepEqual(calls.splice(0),[['feed_save',{...key,from_feed:true}],['project_link',{...key,project:'pens'}]]);
@@ -68,7 +50,7 @@ test('dropping a Kanzo card resolves its purchase, ignores unrelated tasks and n
   const calls=[];
   const call=async (op,input)=>{
     calls.push(op);
-    if(op==='task_context')return input.task===7?{card:{profile:'one',id:'42'}}:{card:null};
+    if(op==='task_context')return input.task===7?{card:{id:'42'}}:{card:null};
     assert.equal(input.project,'pens');
     assert.equal(input.id,'42');
     return {task:7,included:true};
@@ -128,4 +110,14 @@ test('sidebar accepts only a local purchase, highlights one destination and hand
   assert.deepEqual(JSON.parse(JSON.stringify(saved)),[
     ['42',{project:'pens',name:'Ручки'}],['42',{research:true,name:'Исследования'}]
   ]);
+});
+
+test('feed identifies the shared task and journal by public procedure',()=>{
+  const placements=[{source_key:'estore:42',task:3,projects:['zakupki','pens']}];
+  const record={...a,source_key:'estore:42',id:'stored-id'};
+  const collision={...b,source_key:'["https://example.org/42","42"]'};
+  const entry=view.feedCardIndex(placements,[collision,record]).get('estore:42');
+  assert.equal(entry.record,record);
+  assert.equal(entry.task,3);
+  assert.equal(view.feedCardIndex([], [collision]).has('estore:42'),false);
 });

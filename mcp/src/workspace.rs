@@ -30,25 +30,7 @@ pub fn router(g: Gateway) -> Router {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    concat!(
-                        include_str!("work.js"),
-                        "\n",
-                        include_str!("portraits.js"),
-                        "\n",
-                        include_str!("team.js"),
-                        "\n",
-                        include_str!("registry.js"),
-                        "\n",
-                        include_str!("feed-table.js"),
-                        "\n",
-                        include_str!("radar.js"),
-                        "\n",
-                        include_str!("catalog.js"),
-                        "\n",
-                        include_str!("agents.js"),
-                        "\n",
-                        include_str!("ui.js")
-                    ),
+                    include_str!(concat!(env!("OUT_DIR"), "/ui.js")),
                 )
             }),
         )
@@ -57,21 +39,7 @@ pub fn router(g: Gateway) -> Router {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/css")],
-                    concat!(
-                        include_str!("radar.css"),
-                        "\n",
-                        include_str!("registry.css"),
-                        "\n",
-                        include_str!("ui.css"),
-                        "\n",
-                        include_str!("catalog.css"),
-                        "\n",
-                        include_str!("agents.css"),
-                        "\n",
-                        include_str!("team.css"),
-                        "\n",
-                        include_str!("mascots.css")
-                    ),
+                    include_str!(concat!(env!("OUT_DIR"), "/ui.css")),
                 )
             }),
         )
@@ -128,34 +96,75 @@ async fn command(
         "feed_read" | "feed_status" | "feed_refresh" | "feed_configure" | "feed_save"
         | "research_enqueue" | "research_get" | "research_board" | "research_update"
         | "project_link" => crate::radar::command(&g, &op, v).await,
+        "board_field_layouts"
+        | "board_field_layout_save"
+        | "board_field_values"
+        | "board_field_values_save" => g.post(STORE, &op, v).await,
         "settings" => g.settings().await,
         "pick" | "detail_cached" => g.dispatch(&op, v).await,
         "detail_refresh" => crate::registry::refresh(&g, v).await,
         "registry_progress" | "registry_columns" => g.post(STORE, &op, v).await,
-        "notes_board" | "note_save" | "note_move" | "note_delete" | "visit_summary"
-        | "visit_read"
-            if !common::runtime::DESKTOP =>
-        {
+        "notes_board" | "note_save" | "note_move" | "note_delete" if !common::runtime::DESKTOP => {
             g.post(STORE, &op, v).await
         }
         "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply" | "agents"
-        | "agent_get" | "agent_save" => g.post(STORE, &op, v).await,
-        "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents"
-        | "purchase_groups" | "document_link" => g.post(STORE, &op, v).await,
+        | "agent_get" | "agent_save" | "research_link" => g.post(STORE, &op, v).await,
+        "workspace_search" | "card_history" | "documents" | "purchase_groups" | "document_link" => {
+            g.post(STORE, &op, v).await
+        }
         "purchase_board_remove" => g.post(STORE, &op, v).await,
         "purchase_save" => crate::board::save(&g, v).await,
-        "supplier_save" => crate::board::supplier(&g, v).await,
         "kanzo_publish" => g.publish(v).await,
         "task_context" | "role_save" | "view_save" => g.post(STORE, &op, v).await,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match r {
-        Ok(v) => Json(v).into_response(),
+        Ok(mut v) => {
+            public_result(&op, &mut v);
+            Json(v).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":e.to_string()})),
         )
             .into_response(),
+    }
+}
+
+pub(super) fn public_result(op: &str, value: &mut Value) {
+    if matches!(
+        op,
+        "board"
+            | "card_history"
+            | "card_save"
+            | "purchase_save"
+            | "research_board"
+            | "research_get"
+            | "research_enqueue"
+            | "research_update"
+            | "research_reply"
+            | "purchase_groups"
+            | "task_context"
+            | "kanzo_task"
+            | "documents"
+            | "document_link"
+            | "workspace_search"
+            | "notes_search"
+            | "notes_board"
+            | "note_save"
+            | "feedback_list"
+    ) {
+        fn remove_scope(value: &mut Value) {
+            match value {
+                Value::Object(fields) => {
+                    fields.remove("profile");
+                    fields.values_mut().for_each(remove_scope);
+                }
+                Value::Array(items) => items.iter_mut().for_each(remove_scope),
+                _ => {}
+            }
+        }
+        remove_scope(value);
     }
 }
 async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
@@ -243,8 +252,8 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
             );
         }
     }
-    if method == Method::DELETE && path == "/api/projects/zakupki" {
-        return workspace_error("Основная доска закупок защищена от удаления");
+    if matches!(method, Method::DELETE | Method::PATCH) && path == "/api/projects/zakupki" {
+        return workspace_error("«Закупки» — встроенная доска");
     }
     let Ok(res) = upstream.body(body).send().await else {
         return (

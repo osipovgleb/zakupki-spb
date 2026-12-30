@@ -7,6 +7,9 @@ use crate::sqlite::read_many;
 use crate::{Fault, bad, valid_key};
 
 fn source_key(link: &str, id: &str) -> String {
+    if id.starts_with("manual-") {
+        return format!("manual:{id}");
+    }
     if let Ok(url) = Url::parse(link)
         && url.host_str() == Some("estore.gz-spb.ru")
         && let Some(procedure) = url
@@ -30,45 +33,44 @@ pub fn record(db: &Connection, profile: &str, id: &str, url: &str) -> Result<()>
     Ok(())
 }
 
-pub fn backfill(db: &Connection) -> Result<()> {
-    let mut statement = db.prepare(
-        "SELECT c.profile,c.purchase,json_extract(c.body,'$.url') FROM cards c
-         WHERE c.revision=(SELECT max(n.revision) FROM cards n WHERE n.profile=c.profile AND n.purchase=c.purchase)",
-    )?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        let (profile, id, url): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
-        record(db, &profile, &id, &url)?;
-    }
-    db.execute(
-        "INSERT OR IGNORE INTO purchase_boards(source_key,project)
-        SELECT i.source_key,l.project FROM kanzo_links l JOIN purchase_identities i
-          ON i.profile=l.profile AND i.purchase=l.purchase WHERE l.project!='zakupki'",
-        [],
-    )?;
-    Ok(())
-}
-
 pub fn groups(db: &Connection, v: Value) -> Result<Value> {
+    // The feed poll only needs active placements.
+    if v["feed"] == true {
+        let items = read_many(
+            db,
+            "SELECT json_object('source_key',source_key,'task',task,
+                     'projects',json_group_array(project))
+             FROM purchase_locations
+             WHERE source_key IN (
+                SELECT 'estore:' || json_extract(f.value,'$.id')
+                FROM feed CROSS JOIN json_each(feed.payload,'$.rows') f
+             )
+             GROUP BY source_key,task ORDER BY source_key",
+            [],
+        )?;
+        return Ok(json!({"items":items}));
+    }
     let items = read_many(
         db,
         "SELECT json_object('source_key', source.source_key,
-          'members', json((SELECT json_group_array(json_object('profile',i.profile,'id',i.purchase,
-            'supplier',json_extract(p.body,'$.name'),'title',json_extract(c.body,'$.title'),
+          'purchase', json((SELECT json_object('id',i.purchase,
+            'title',json_extract(c.body,'$.title'),
             'url',json_extract(c.body,'$.url'),'stage',c.stage,
-            'decision',json_extract(c.body,'$.decision')))
-           FROM purchase_identities i JOIN profiles p USING(profile)
-           JOIN cards c ON c.profile=i.profile AND c.purchase=i.purchase AND c.revision=(
+            'decision',json_extract(c.body,'$.decision'),
+            'price_kopecks',json_extract(c.body,'$.price_kopecks'),
+            'delivery_date',json_extract(c.body,'$.delivery_date'),
+            'result',json_extract(c.body,'$.result'))
+           FROM purchase_identities i JOIN cards c ON c.profile=i.profile AND c.purchase=i.purchase AND c.revision=(
              SELECT max(n.revision) FROM cards n WHERE n.profile=i.profile AND n.purchase=i.purchase)
-           WHERE i.source_key=source.source_key)),
-          'links',json((SELECT json_group_array(json_object('task',l.task,'project',l.project,'profile',l.profile,'id',l.purchase))
+           WHERE i.source_key=source.source_key ORDER BY i.profile!='local',i.profile LIMIT 1)),
+          'links',json((SELECT json_group_array(json_object('task',l.task,'project',l.project,'id',l.purchase))
              FROM purchase_locations l WHERE l.source_key=source.source_key)),
           'excluded_projects',json((SELECT json_group_array(project) FROM purchase_boards b
             WHERE b.source_key=source.source_key AND b.excluded=1)),
           'in_research',EXISTS(SELECT 1 FROM purchase_identities i JOIN research r USING(profile,purchase)
             WHERE i.source_key=source.source_key),
           'physical_links', json((SELECT json_group_array(json(entry)) FROM (
-           SELECT json_object('task',l.task,'project',l.project,'profile',l.profile,'id',l.purchase) AS entry
+           SELECT json_object('task',l.task,'project',l.project,'id',l.purchase) AS entry
            FROM purchase_identities i JOIN kanzo_links l ON l.profile=i.profile AND l.purchase=i.purchase
            WHERE i.source_key=source.source_key ORDER BY l.project!='zakupki',l.task))))
          FROM (SELECT DISTINCT source_key FROM purchase_identities) source

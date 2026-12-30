@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(copy["sync"]["detail"]["checked_at"], "2026-12-30T01:00:04Z");
         assert!(copy["sync"]["detail"]["error"].is_null());
         assert_eq!(
-            handle(&mut db, "profiles", json!({})).unwrap()["items"],
+            handle(&mut db, "board", json!({})).unwrap()["items"],
             json!([])
         );
 
@@ -405,27 +405,14 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_backfills_the_feed_and_resume_keeps_unfinished_jobs() {
-        let path =
-            std::env::temp_dir().join(format!("zakaz-backfill-{}.sqlite", std::process::id()));
-        let old = rusqlite::Connection::open(&path).unwrap();
-        for sql in [
-            include_str!("../migrations/001.sql"),
-            include_str!("../migrations/002.sql"),
-            include_str!("../migrations/003.sql"),
-            include_str!("../migrations/004.sql"),
-            include_str!("../migrations/005.sql"),
-            include_str!("../migrations/006.sql"),
-            include_str!("../migrations/007.sql"),
-        ] {
-            old.execute_batch(sql).unwrap();
+    fn reopening_keeps_unfinished_jobs() {
+        let path = std::env::temp_dir().join(format!("zakaz-resume-{}.sqlite", std::process::id()));
+        {
+            let mut db = Sqlite::open(path.to_str().unwrap()).unwrap();
+            let row = json!({"id":"97","offer_count":1,"status":"Подача оферт"});
+            record(&mut db, "summary", row.clone(), 0);
+            handle(&mut db, "feed_replace", json!({"rows":[row],"total":1})).unwrap();
         }
-        old.execute(
-            "UPDATE feed SET payload=?1",
-            [json!({"rows":[{"id":"97","offer_count":1}],"total":1}).to_string()],
-        )
-        .unwrap();
-        drop(old);
         {
             let mut db = Sqlite::open(path.to_str().unwrap()).unwrap();
             assert_eq!(next(&mut db, "detail")["id"], "97");

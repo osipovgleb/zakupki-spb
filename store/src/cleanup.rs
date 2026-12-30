@@ -45,7 +45,7 @@ const AREAS: &[Area] = &[
     },
     Area {
         key: "agents",
-        label: "Созданные агенты, навыки и знания",
+        label: "Агенты и их настройки",
         count: "SELECT count(*) FROM workspace_settings WHERE kind='agent'",
         requires: &[],
         clear: "DELETE FROM workspace_settings WHERE kind='agent'",
@@ -90,7 +90,7 @@ const AREAS: &[Area] = &[
         label: "Исследования и расчёты",
         count: "SELECT count(*) FROM research WHERE revision=1",
         requires: &[],
-        clear: "DELETE FROM changes_since_visit WHERE profile IS NOT NULL; DELETE FROM research",
+        clear: "DELETE FROM research_links; DELETE FROM research",
     },
     Area {
         key: "documents",
@@ -112,7 +112,7 @@ const AREAS: &[Area] = &[
     },
     Area {
         key: "prices",
-        label: "Прайсы",
+        label: "Закупочные цены",
         count: "SELECT count(*) FROM prices",
         requires: &[],
         clear: "DELETE FROM prices",
@@ -125,25 +125,25 @@ const AREAS: &[Area] = &[
         clear: "DELETE FROM feedback",
     },
     Area {
-        key: "profiles",
-        label: "Профили поставщиков",
-        count: "SELECT count(*) FROM profiles",
-        requires: &["cards", "prices", "feedback"],
-        clear: "DELETE FROM profiles",
-    },
-    Area {
         key: "registry",
         label: "Кэш реестра и история снимков",
         count: "SELECT count(*) FROM snapshots",
         requires: &[],
-        clear: "DELETE FROM snapshots; UPDATE feed SET payload=NULL,refreshed=0,attempted=unixepoch(),warning=NULL",
+        clear: "DELETE FROM registry_files; DELETE FROM registry_jobs; DELETE FROM snapshots; UPDATE feed SET payload=NULL,refreshed=0,attempted=unixepoch(),warning=NULL",
     },
     Area {
-        key: "rules",
-        label: "Настройки ленты и расчёта прибыли",
-        count: "SELECT count(*) FROM feed WHERE minutes!=15 OR target!=20 OR rules!='[]'",
+        key: "board_fields",
+        label: "Настройки полей на досках и их значения",
+        count: "SELECT count(*) FROM board_field_settings",
         requires: &[],
-        clear: "UPDATE feed SET minutes=15,target=20,rules='[]',revision=revision+1",
+        clear: "DELETE FROM board_field_values; DELETE FROM board_field_settings",
+    },
+    Area {
+        key: "feed",
+        label: "Интервал обновления тендеров",
+        count: "SELECT count(*) FROM feed WHERE minutes!=15",
+        requires: &[],
+        clear: "UPDATE feed SET minutes=15,revision=revision+1",
     },
 ];
 
@@ -174,9 +174,6 @@ fn clear(db: &mut Connection, keys: &BTreeSet<String>) -> Result<()> {
             bad("Выберите также связанные данные")
         );
         tx.execute_batch(area.clear)?;
-    }
-    if keys.contains("registry") && tx.table_exists(None, "registry_jobs")? {
-        tx.execute_batch("DELETE FROM registry_files; DELETE FROM registry_jobs")?;
     }
     tx.commit()?;
     Ok(())
@@ -250,7 +247,7 @@ mod tests {
     fn selective_cleanup_checks_dependencies_and_rolls_back() -> Result<()> {
         let mut db = super::super::sqlite::Sqlite::open(":memory:")?;
         db.0.execute_batch(
-            "INSERT INTO profiles VALUES('p',1,'{}');
+            "INSERT INTO workspaces VALUES('p');
             INSERT INTO prices VALUES('p','sku','{}');
             INSERT INTO workspace_settings VALUES('agent','A',1,'{}'),('role','A',1,'{}');
             INSERT INTO chats(thread,agent,revision,model,subject) VALUES('t','A',1,'test','text');

@@ -1,4 +1,6 @@
 //! Types and local transport settings shared by the three services.
+pub const WORKSPACE_SCOPE: &str = "local";
+
 pub mod research;
 pub mod runtime;
 use schemars::JsonSchema;
@@ -118,27 +120,6 @@ pub struct Term {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProfileKey {
-    /// Stable local profile key. This is not a login.
-    pub profile: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Supplier {
-    pub profile: String,
-    /// Set to 0 to create, or the current revision to update.
-    pub revision: u32,
-    pub name: String,
-    /// Structured defaults for pick_saved. Only public search filters belong here.
-    pub selection: Pick,
-    /// Private qualitative preferences, e.g. payload capacity and target margin.
-    #[serde(default)]
-    pub preferences: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct Price {
     pub sku: String,
     pub name: String,
@@ -152,14 +133,18 @@ pub struct Price {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PriceBatch {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
-    /// Upsert 1..100 records, identified by SKU within the profile.
+    /// Upsert 1..100 records, identified by SKU.
     pub items: Vec<Price>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Feedback {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
     /// Internal purchase ID.
     pub id: String,
@@ -199,12 +184,14 @@ pub struct History {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardKey {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
     /// Stable purchase identifier. Use the internal ID for estore purchases.
     pub id: String,
 }
 
-/// A local document can be linked to a purchase in a supplier profile.
+/// A local document can be linked to a purchase.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentKind {
@@ -239,8 +226,9 @@ pub struct DocumentUpload {
 #[serde(deny_unknown_fields)]
 pub struct Documents {
     /// Omit to list all local documents.
+    #[schemars(skip)]
     pub profile: Option<String>,
-    /// Omit to list documents for every purchase in this profile.
+    /// Omit to list documents across all purchases.
     pub id: Option<String>,
     #[serde(default)]
     pub offset: u32,
@@ -261,6 +249,7 @@ pub const DOCUMENT_MAX_BYTES: usize = 20 * 1024 * 1024;
 pub enum Stage {
     Inbox,
     Review,
+    Planned,
     Bid,
     Submitted,
     Won,
@@ -268,6 +257,12 @@ pub enum Stage {
     Completed,
     Skipped,
     Lost,
+}
+pub fn on_purchases_board(stage: &str) -> bool {
+    matches!(
+        stage,
+        "planned" | "bid" | "submitted" | "won" | "executing" | "completed" | "lost"
+    )
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -281,6 +276,8 @@ pub struct ContractResult {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Card {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
     /// For estore use internal ID. For other sites supply a stable key.
     pub id: String,
@@ -289,6 +286,10 @@ pub struct Card {
     pub title: String,
     /// Original public HTTP(S) link. Never fetched automatically.
     pub url: String,
+    /// Purchase price or quoted cost in kopecks, independent of the tender budget.
+    pub price_kopecks: Option<u64>,
+    /// Expected delivery date, YYYY-MM-DD.
+    pub delivery_date: Option<String>,
     pub stage: Stage,
     /// Decision and reasoning.
     pub decision: String,
@@ -300,6 +301,8 @@ pub struct Card {
 #[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Board {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
     pub stage: Option<Stage>,
     pub offset: u32,
@@ -315,6 +318,8 @@ pub struct Page {
 pub struct KnowledgeQuery {
     /// Optional Latin name of a single entry.
     pub code: Option<String>,
+    /// Search words to match in the Russian title, Latin name or description.
+    pub query: String,
     pub offset: u32,
 }
 
@@ -324,8 +329,9 @@ pub struct NotesSearch {
     /// Literal words in the note. Empty lists all notes.
     pub query: String,
     /// Restrict to unlinked notes and purchases associated with this supplier.
+    #[schemars(skip)]
     pub profile: Option<String>,
-    /// With profile, include only this purchase and unlinked notes.
+    /// Restrict to this purchase and unlinked notes.
     pub id: Option<String>,
     pub offset: u32,
 }
@@ -334,44 +340,17 @@ pub struct NotesSearch {
 #[serde(deny_unknown_fields)]
 pub struct Role {
     pub name: String,
-    /// Optional legacy preference. The actual model is selected in Codex.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub model: String,
     pub prompt: String,
     pub revision: u32,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Skill {
-    pub name: String,
-    pub instructions: String,
-}
-
 /// Codex settings pinned to an agent and copied to its new conversations.
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentOptions {
     /// Empty means the selected model's default.
     pub effort: String,
     pub speed: String,
-    pub web: bool,
-    pub shell: bool,
-    pub documents: bool,
-    /// Let Codex decide if a task benefits from delegation.
-    pub subagents: bool,
-}
-impl Default for AgentOptions {
-    fn default() -> Self {
-        Self {
-            effort: String::new(),
-            speed: String::new(),
-            web: true,
-            shell: true,
-            documents: true,
-            subagents: true,
-        }
-    }
 }
 impl AgentOptions {
     pub fn valid(&self) -> bool {
@@ -383,19 +362,14 @@ impl AgentOptions {
     }
 }
 
-/// The prompt is an editable copy of the source role, not a live reference.
+/// Each user-created agent owns its instructions. Shared knowledge is read at run time.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
     #[serde(default)]
-    pub role: String,
-    #[serde(default)]
     pub options: AgentOptions,
     pub name: String,
     pub prompt: String,
-    pub skills: Vec<Skill>,
-    /// Reference material, never instructions or credentials.
-    pub knowledge: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     pub revision: u32,
@@ -441,16 +415,27 @@ pub struct TaskEdit {
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
-/// Search local records across supplier profiles. Never sent to the registry.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFieldQuery {
+    pub board: String,
+    pub records: Vec<String>,
+}
+
+/// Search local records. Never sent to the registry.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceSearch {
     pub query: String,
     pub kind: SearchKind,
     /// Restrict to one supplier profile. Omit to include all suppliers.
+    #[schemars(skip)]
     pub profile: Option<String>,
     /// Group supplier records of the same procurement in purchase results.
+    #[schemars(skip)]
     pub unique_purchases: bool,
+    /// Restrict purchase results to procurement work and its history.
+    pub on_purchases_board: bool,
     /// Page offset per group. Use a specific kind for the next page.
     pub offset: u32,
 }
@@ -462,6 +447,5 @@ pub enum SearchKind {
     All,
     Purchases,
     Contracts,
-    Suppliers,
     Prices,
 }

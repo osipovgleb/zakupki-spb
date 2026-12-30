@@ -28,6 +28,8 @@ pub struct Estimate {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResearchUpdate {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
     pub id: String,
     /// Current research revision, separate from the purchase revision.
@@ -49,6 +51,8 @@ pub struct ResearchUpdate {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectLink {
+    #[serde(default)]
+    #[schemars(skip)]
     pub profile: String,
     pub id: String,
     /// Copy the exact project returned by kanzo_boards for a custom board.

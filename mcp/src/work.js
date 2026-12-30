@@ -1,5 +1,5 @@
-// Only accept drags originating from a purchase in this window. No profile
-// or purchase data is written to the system drag pasteboard.
+// Only accept drags originating from a purchase in this window. No purchase
+// data is written to the system drag pasteboard.
 const purchaseSources=new WeakMap();
 function draggablePurchase(node,source){
   node.draggable=true;
@@ -65,7 +65,7 @@ async function placePurchase(call,source,destination){
     if(!card)throw new Error('У задачи нет связанной закупки');
     source=card;
   }
-  const key={profile:source.profile,id:source.id};
+  const key={id:source.id};
   const input=source.from_feed?{...key,from_feed:true}:key;
   if(destination.research)return call('research_enqueue',input);
   if(!destination.project)throw new Error('Выберите доску');
@@ -77,38 +77,29 @@ async function placePurchase(call,source,destination){
   return call('project_link',{...key,project:destination.project});
 }
 
-// Keep the original Kanzo objects (including order, comments and priorities).
-// A shared task can have several supplier journals. Prefer its original
-// journal when a board has no supplier filter.
+// Key the feed by public procedure so external purchases cannot match its rows.
+function feedCardIndex(placements,records){
+  const index=new Map(placements.map(p=>[p.source_key,{task:p.task,projects:p.projects}]));
+  for(const record of records){
+    if(!record.source_key?.startsWith('estore:'))continue;
+    const entry=index.get(record.source_key)||{};
+    entry.record??=record;
+    index.set(record.source_key,entry);
+  }
+  return index;
+}
+
+// Reuse Kanzo's tasks so cards retain their order, comments and priorities.
 function researchIndex(records){
-  const byTask=new Map(), primary=new Map(), variants=new Map();
+  const byTask=new Map(),primary=new Map();
   for(const record of records){
     for(const link of record.links){
-      if(!variants.has(link.task))variants.set(link.task,[]);
-      const choices=variants.get(link.task);
-      if(!choices.includes(record))choices.push(record);
-      const owner=!byTask.has(link.task)||link.profile===record.profile&&link.id===record.id;
-      if(owner)byTask.set(link.task,record);
-      if(link.project==='zakupki'&&(owner||!primary.has(link.task)))primary.set(link.task,record);
+      byTask.set(link.task,record);
+      if(link.project==='zakupki')primary.set(link.task,record);
     }
   }
-  return {byTask,primary,variants};
+  return {byTask,primary};
 }
-
-function researchVariant(index,task,profile,phase){
-  if(!profile&&!phase)return index.byTask.get(task);
-  return index.variants.get(task)?.find(r=>(!profile||r.profile===profile)&&(!phase||r.phase===phase));
-}
-
-function researchTasks(tasks,index,profile,phase){
-  const seen=new Set();
-  return tasks.filter(t=>{
-    if(!index.primary.has(t.id))return false;
-    const r=researchVariant(index,t.id,profile,phase);
-    if(!r)return false;
-    const key=r.source_key??JSON.stringify([r.profile,r.id]);
-    if(seen.has(key))return false;
-    seen.add(key);
-    return true;
-  });
+function researchTasks(tasks,index){
+  return tasks.filter(task=>index.primary.has(task.id));
 }

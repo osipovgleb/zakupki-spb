@@ -1,6 +1,6 @@
 //! Scheduled public snapshots, plus orchestration of purchase / Kanzo / research operations.
 //! Only the HTTP service runs this worker. No timers per WebView or MCP session.
-use crate::{Gateway, STORE, board};
+use crate::{Gateway, STORE};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::HashSet, time::Duration};
@@ -90,9 +90,8 @@ async fn fetch_all(g: &Gateway) -> Result<()> {
 }
 
 async fn save_from_feed(g: &Gateway, v: Value, enqueue: bool) -> Result<Value> {
-    let profile = v["profile"].as_str().context("Выберите поставщика")?;
     let id = v["id"].as_str().context("Нет номера закупки")?;
-    let key = json!({"id":id,"profile":profile});
+    let key = json!({"id":id});
     let mut item = key.clone();
     let existing = match g.post(STORE, "card_history", &key).await {
         Ok(data) => Some(data),
@@ -113,11 +112,10 @@ async fn save_from_feed(g: &Gateway, v: Value, enqueue: bool) -> Result<Value> {
                 data["items"][0]["url"]
                     .as_str()
                     .is_some_and(|url| url.contains(&format!("/procedure/form/view/{id}/"))),
-                "У поставщика есть другая карточка с таким номером. Откройте её для проверки."
+                "Есть другая карточка с таким номером. Откройте её для проверки."
             );
         } else {
-            board::ensure_profile(g, profile).await?;
-            g.post(STORE,"card_save",json!({"profile":profile,"id":id,"revision":0,"stage":"inbox",
+            g.post(STORE,"card_save",json!({"id":id,"revision":0,"stage":"inbox",
               "title":row["title"],"url":row["detail_url"],"decision":"","decision_url":null,"result":null})).await?;
         }
     }
@@ -173,11 +171,7 @@ pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> 
         }
         "project_link" => {
             let input: common::research::ProjectLink = serde_json::from_value(v)?;
-            g.publish_in(
-                json!({"profile":input.profile,"id":input.id}),
-                &input.project,
-            )
-            .await
+            g.publish_in(json!({"id":input.id}), &input.project).await
         }
         _ => bail!("Неизвестное действие"),
     }
@@ -207,11 +201,7 @@ async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
     }
     // A newer reply, manual stage move or completed calculation takes precedence.
     let latest = g
-        .post(
-            STORE,
-            "research_get",
-            json!({"id":item["id"],"profile":item["profile"]}),
-        )
+        .post(STORE, "research_get", json!({"id":item["id"]}))
         .await?;
     if item["revision"] == latest["revision"] {
         g.kanzo("kanzo_update", json!({"task":task,"status":status}))

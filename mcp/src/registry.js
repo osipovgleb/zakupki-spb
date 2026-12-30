@@ -1,6 +1,6 @@
 // The drawer reads local snapshots. Only the explicit check goes to the registry.
-function installRegistryDrawer({call,root,container,button,link,money,at,local,save,research}){
-  const heading=el('strong',{id:'registry-heading'});
+function installRegistryDrawer({call,root,container,button,link,money,at,local,save}){
+  const heading=el('span',{id:'registry-heading',class:'key'});
   const message=el('div',{role:'status',class:'registry-message'});
   const content=el('div',{class:'registry-content'});
   const scroll=el('div',{class:'registry-scroll',tabindex:0},message,content);
@@ -14,31 +14,29 @@ function installRegistryDrawer({call,root,container,button,link,money,at,local,s
   root.append(drawer);
   let row=null,request=0,loading=false,previous='';
   const note=s=>el('div',{class:'registry-note'},s);
-  const block=(title,...nodes)=>el('section',{},el('h3',{},title),...nodes);
+  const block=(title,...nodes)=>el('section',{class:'section'},el('h3',{},title),...nodes);
   const fold=(title,...nodes)=>el('details',{},el('summary',{},title),...nodes);
   const fields=list=>el('dl',{},...list.filter(f=>f.value).map(f=>[el('dt',{},f.label),el('dd',{},f.value)]));
   const time=s=>new Date(s).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})+' МСК';
   function mark(id){
-    for(const b of container.querySelectorAll('.feed-title'))b.setAttribute('aria-expanded',String(b.dataset.id===id));
+    for(const b of container.querySelectorAll('[aria-controls="registry-drawer"]'))b.setAttribute('aria-expanded',String(b.dataset.id===id));
   }
   function close(restore=false){
     if(!row)return;
-    const selected=container.querySelector('.feed-title[aria-expanded=true]');
+    const selected=container.querySelector('[aria-controls="registry-drawer"][aria-expanded=true]');
     row=null;request++;loading=false;
     drawer.classList.remove('shown');drawer.inert=true;
-    root.classList.remove('reading-purchase');mark(null);
-    if(restore)selected?.focus();
+    mark(null);
+    if(restore)selected?.focus({preventScroll:true});
   }
-  function show(item,record){
+  function show(item){
     row=item;previous='';loading=false;
     heading.textContent='Закупка № '+item.number;
     message.textContent='Читаем локальную копию…';
     content.replaceChildren(summary(item));
-    footer.replaceChildren(button(record?'Открыть исследование':'Исследовать',()=>research(item),'btn primary'),
-      button('Сохранить на доску',()=>save(item)),link('В реестре ↗',item.detail_url));
-    drawer.inert=false;drawer.classList.add('shown');root.classList.add('reading-purchase');
+    footer.replaceChildren(button('Сохранить на доску',()=>save(item)),link('В реестре ↗',item.detail_url));
+    drawer.inert=false;drawer.classList.add('shown');
     mark(item.id);scroll.scrollTop=0;dismiss.focus({preventScroll:true});
-    container.querySelector('.feed-title[aria-expanded=true]')?.scrollIntoView({block:'nearest'});
     read(false);
   }
   function summary(d){

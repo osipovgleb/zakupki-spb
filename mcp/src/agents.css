@@ -1,24 +1,11 @@
-#purchase-dialog :is(button,summary,textarea,input,select):focus-visible {outline:2px solid var(--link);outline-offset:2px}
 #purchase-dialog .agent-pane {margin-top:12px;overflow-wrap:anywhere}
-.agent-picker,.skill-row>div {display:flex;align-items:center;gap:10px}
-.agent-picker {align-items:end}
-.agent-picker label {flex:1;min-width:0}
-#purchase-dialog .agent-picker button {padding:11px 15px}
-#purchase-dialog .agent-pane h3 {font-size:15px;margin:18px 0 8px}
-#purchase-dialog .agent-pane p {margin:8px 0 14px}
-#purchase-dialog .agent-pane :is(details textarea,details input,details select) {margin-top:8px}
-#purchase-dialog .agent-pane button:not(.do):hover {background:var(--active)}
-.skill-row {margin-bottom:14px;padding-left:12px;border-left:2px solid var(--active)}
-.skill-row textarea {display:block;margin-top:6px}
-#purchase-dialog .agent-docs label {display:flex;align-items:center;gap:10px;flex-direction:row-reverse;justify-content:flex-end;color:var(--text)}
-#purchase-dialog .agent-docs input {width:auto}
-#purchase-dialog .agent-pane .session-link {display:block;white-space:normal;text-align:left;width:100%;margin-bottom:5px}
-.agent-reply {white-space:pre-wrap;line-height:1.6;margin:14px 0;user-select:text;max-height:44vh;overflow:auto}
-.agent-reply:not(:empty) {padding:14px;background:var(--field);border-radius:10px}
-#purchase-dialog .agent-options label {display:flex;align-items:center;gap:10px;flex-direction:row-reverse;justify-content:flex-end;color:var(--text)}
-#purchase-dialog .agent-options input {width:auto;margin:0}
-#purchase-dialog .agent-pane button[hidden]{display:none}
-#purchase-dialog .agent-pane .session-link {margin:10px 0;padding:12px 14px;line-height:1.4}
+#purchase-dialog .agent-pane h3 {font-size:13px;font-weight:600;color:var(--muted);margin:18px 0 8px}
+#purchase-dialog .agent-pane p:not(:empty) {margin:8px 0 14px}
+.agent-reply {white-space:pre-wrap;line-height:1.6;margin:14px 0;user-select:text;max-height:43vh;scrollbar-gutter:stable;overflow:auto}
+#purchase-dialog .agent-pane .session-link{display:block;margin:4px 0;padding:10px 12px;text-align:left;overflow-wrap:anywhere}
+#purchase-dialog .setting[hidden]{display:none}
+#purchase-dialog .setting{padding-block:10px;gap:10px}
+#purchase-dialog .agent-pane details>textarea{margin-top:8px}
 .session-link small,.chat-line strong {display:block;font-size:12px;color:var(--muted);margin:4px 0}
 .agent-reply:not(:empty){background:none;padding:0 8px 0 0}
 .chat-line {padding:10px 0}
@@ -27,42 +14,40 @@
 .chat-line.error {color:var(--danger)}
 #purchase-dialog:has(.agent-pane) {width:min(740px,94vw)}
 #purchase-dialog:has(.agent-reply) {width:min(820px,94vw)}
-#purchase-dialog .agent-pane [hidden] {display:none!important}
-#purchase-dialog .agent-pane .entity-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0}
-.agent-pair,.model-grid,.capabilities {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+#purchase-dialog .agent-pane .entity-actions {margin:14px 0 0}
+.agent-pair,.model-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
 .model-grid {grid-template-columns:1.35fr 1fr 1fr}
 .model-grid label,.model-grid select {min-width:0}
-#purchase-dialog .agent-pane .model-footer,.agent-pane .delegation {display:flex;gap:10px;align-items:center}
+#purchase-dialog .agent-pane .model-footer,.agent-pane .delegation {display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 #purchase-dialog .agent-pane .model-footer {justify-content:flex-end;margin:6px 0}
-#purchase-dialog .agent-pane .model-footer p {margin:0 auto 0 0}
-#purchase-dialog .agent-pane .model-footer button:not(.do){color:var(--link);background:none;padding:6px 0}
-#purchase-dialog .agent-pane .delegation label {display:flex;flex-direction:row;margin:0}
+#purchase-dialog .agent-pane .model-footer p:not(:empty) {margin:0 auto 0 0}
+#purchase-dialog .agent-pane .delegation label {display:flex;align-items:center;margin:0}
 #purchase-dialog .agent-pane .delegation input {width:110px}
-#purchase-dialog .agent-pane .delegation select {width:auto;padding:7px}
-#purchase-dialog .agent-pane .agent-options:not(.capabilities) {margin-top:10px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+#purchase-dialog .agent-pane .delegation select {width:auto}
+#purchase-dialog .agent-pane .agent-options {margin-top:10px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
 #purchase-dialog .agent-pane .agent-options details {margin:0}
 #purchase-dialog .agent-pane .agent-options details[open]{flex-basis:100%}
-#purchase-dialog .agent-pane .capabilities label {margin:7px 0}
-#purchase-dialog .agent-pane textarea{resize:vertical;line-height:1.45}
 #purchase-dialog .agent-pane [role=status]:empty{margin:0}
 #purchase-dialog .plan-row {border-top:1px solid var(--border);padding:14px 0 0}
 .plan-row small {display:block;color:var(--muted);margin:5px 0;font-size:13px}
 .plan-row p {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-.agent-reply {max-height:43vh;scrollbar-gutter:stable}
 .chat-line a {color:var(--link);text-decoration:underline}
 @media(max-width:610px){
-  .agent-pair,.model-grid,.capabilities{grid-template-columns:1fr}
+  .agent-pair,.model-grid{grid-template-columns:1fr}
   #purchase-dialog .agent-pane .model-footer {flex-wrap:wrap}
 }
 
 #purchase-dialog .agent-pane .chat-line.user details {margin-top:4px}
 #purchase-dialog .chat-line.user summary {color:var(--text);font-size:14px}
 .brief-title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#purchase-dialog .brief-task,#purchase-dialog .agent-editor textarea{resize:none;overflow:hidden}
+#purchase-dialog .brief-actions{margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
 .settings-pane.data-settings {padding-bottom:0}
-.data-settings .cleanup-list {display:grid;gap:2px}
-.data-settings .cleanup-list .setting {display:flex;align-items:center;gap:10px;cursor:pointer;padding:6px 0}
-.cleanup-list .setting .text {flex:1}
+.data-settings .row{justify-content:flex-end}
+.settings-pane.data-settings .row .btn{margin-left:0}
+.data-settings .cleanup-list{display:grid;gap:12px}
+.cleanup-list .setting:has(input:disabled){opacity:.5;cursor:default}
+.cleanup-list .switch input:disabled{cursor:default}
 .cleanup-list .setting small {color:var(--muted);font-variant-numeric:tabular-nums}
-.data-settings .cleanup-footer {position:sticky;bottom:0;background:var(--panel);padding:12px 0;border-top:1px solid var(--border);font-size:13px}
-.data-settings .cleanup-confirm {margin-top:10px;background:var(--danger);color:#fff}
-.data-settings button:disabled {cursor:default;opacity:.55}
+.data-settings .cleanup-footer {position:sticky;bottom:0;background:var(--panel);padding:12px 0;border-top:1px solid var(--border)}
+.data-settings .cleanup-confirm {margin-top:10px}

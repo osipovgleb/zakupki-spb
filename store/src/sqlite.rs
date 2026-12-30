@@ -1,6 +1,6 @@
-//! SQLite-specific SQL lives here and in migrations/, never in MCP or registry.
+//! SQLite-specific SQL lives here and in schema.sql, never in MCP or registry.
 use super::{Fault, Repository, Snapshot, radar};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use common::*;
 use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -32,83 +32,33 @@ impl Sqlite {
     pub fn open(path: &str) -> Result<Self> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
+        const SCHEMA_VERSION: i32 = 17;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=14).contains(&version),
-            "Unsupported database version {version}"
+            version == SCHEMA_VERSION
+                || (version == 0
+                    && !db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+                        [],
+                        |r| r.get::<_, bool>(0)
+                    )?),
+            "База версии {version} несовместима с этой сборкой. Нужна новая база."
         );
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         if version == 0 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/001.sql"))?;
+            tx.execute_batch(include_str!("../schema.sql"))?;
+            tx.execute("INSERT INTO workspaces(name) VALUES(?1)", [WORKSPACE_SCOPE])?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
-        if version < 2 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/002.sql"))?;
-            tx.commit()?;
-        }
-        if version < 3 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/003.sql"))?;
-            tx.commit()?;
-        }
-        if version < 4 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/004.sql"))?;
-            tx.commit()?;
-        }
-        if version < 5 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/005.sql"))?;
-            tx.commit()?;
-        }
-        if version < 6 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/006.sql"))?;
-            tx.commit()?;
-        }
-        if version < 7 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/007.sql"))?;
-            tx.commit()?;
-        }
-        if version < 8 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/008.sql"))?;
-            tx.commit()?;
-        }
-        if version < 9 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/009.sql"))?;
-            tx.commit()?;
-        }
-        if version < 10 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/010.sql"))?;
-            super::purchases::backfill(&tx)?;
-            tx.commit()?;
-        }
-        if version < 11 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/011.sql"))?;
-            tx.commit()?;
-        }
-        if version < 12 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/012.sql"))?;
-            tx.commit()?;
-        }
-        if version < 13 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/013.sql"))?;
-            tx.commit()?;
-        }
-        if version < 14 {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("../migrations/014.sql"))?;
-            tx.commit()?;
-        }
+        // Stop accumulating the retired activity cache on existing installations.
+        db.execute_batch(
+            "DROP TRIGGER IF EXISTS journal_digest;
+             DROP TRIGGER IF EXISTS chat_digest;
+             DROP TABLE IF EXISTS changes_since_visit;",
+        )?;
+        db.execute_batch(include_str!("../board-fields.sql"))?;
         // Workers live in the parent desktop process, never across application restarts.
         db.execute("UPDATE chats SET phase='error' WHERE phase='working'", [])?;
         Ok(Self(db))
@@ -116,7 +66,7 @@ impl Sqlite {
     fn exists(&self, profile: &str) -> Result<()> {
         ensure!(
             self.0.query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE profile=?1)",
+                "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name=?1)",
                 [profile],
                 |r| r.get::<_, bool>(0)
             )?,
@@ -373,39 +323,6 @@ impl Repository for Sqlite {
         )?;
         Ok(json!({"run":self.0.last_insert_rowid()}))
     }
-    fn profiles(&self, offset: u32) -> Result<Value> {
-        let entries = read_many(
-            &self.0,
-            "SELECT json_object('profile',profile,'name',json_extract(body,'$.name'),'revision',revision) FROM profiles ORDER BY profile LIMIT 101 OFFSET ?1",
-            [offset],
-        )?;
-        Ok(page(entries, offset))
-    }
-    fn profile(&self, key: &str) -> Result<Value> {
-        let s = self
-            .0
-            .query_row("SELECT body FROM profiles WHERE profile=?1", [key], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()?
-            .ok_or(Fault::Missing)?;
-        Ok(serde_json::from_str(&s)?)
-    }
-    fn save_profile(&mut self, mut p: Supplier) -> Result<Value> {
-        let old = p.revision;
-        p.revision = old.checked_add(1).ok_or(Fault::Conflict)?;
-        let body = serde_json::to_string(&p)?;
-        let n = if old == 0 {
-            self.0.execute("INSERT INTO profiles(profile,revision,body) VALUES(?1,1,?2) ON CONFLICT(profile) DO NOTHING",params![p.profile,body])?
-        } else {
-            self.0.execute(
-                "UPDATE profiles SET revision=?1,body=?2 WHERE profile=?3 AND revision=?4",
-                params![p.revision, body, p.profile, old],
-            )?
-        };
-        ensure!(n == 1, Fault::Conflict);
-        Ok(json!(p))
-    }
     fn prices(&self, p: ProfilePage) -> Result<Value> {
         self.exists(&p.profile)?;
         Ok(page(
@@ -538,18 +455,23 @@ impl Repository for Sqlite {
         meta: DocumentUpload,
         file: super::documents::DocumentData,
     ) -> Result<Value> {
-        let size = i64::try_from(file.size())?;
-        let (content, storage_key) = match file {
-            super::documents::DocumentData::Inline(bytes) => (Some(bytes), None),
-            super::documents::DocumentData::Disk { key, .. } => (None, Some(key)),
-        };
+        let size = i64::try_from(file.size)?;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_document_link(&tx, meta.profile.as_deref(), meta.id.as_deref())?;
-        tx.execute("INSERT INTO contract_documents(profile,purchase,filename,kind,content,storage_key,size_bytes)
-            VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![meta.profile, meta.id, meta.filename, json!(meta.kind).as_str(),content,storage_key,size])?;
+        tx.execute(
+            "INSERT INTO contract_documents(profile,purchase,filename,kind,storage_key,size_bytes)
+            VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                meta.profile,
+                meta.id,
+                meta.filename,
+                json!(meta.kind).as_str(),
+                file.key,
+                size
+            ],
+        )?;
         let document = tx.last_insert_rowid();
         tx.commit()?;
         Ok(
@@ -563,10 +485,10 @@ impl Repository for Sqlite {
         key: Option<CardKey>,
         document: i64,
     ) -> Result<(String, super::documents::DocumentData)> {
-        let row = self
+        let file = self
             .0
             .query_row(
-                "SELECT filename,content,storage_key,size_bytes FROM contract_documents
+                "SELECT filename,storage_key,size_bytes FROM contract_documents
              WHERE document=?1 AND (?2 IS NULL OR (profile=?2 AND purchase=?3))",
                 params![
                     document,
@@ -575,25 +497,17 @@ impl Repository for Sqlite {
                 ],
                 |row| {
                     Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<Vec<u8>>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, i64>(3)?,
+                        row.get(0)?,
+                        super::documents::DocumentData {
+                            key: row.get(1)?,
+                            size: u64::from(row.get::<_, u32>(2)?),
+                        },
                     ))
                 },
             )
             .optional()?
             .ok_or(Fault::MissingDocument)?;
-        let (filename, content, storage_key, size) = row;
-        let file = if let Some(key) = storage_key {
-            super::documents::DocumentData::Disk {
-                key,
-                size: u64::try_from(size)?,
-            }
-        } else {
-            super::documents::DocumentData::Inline(content.context("Нет содержимого документа")?)
-        };
-        Ok((filename, file))
+        Ok(file)
     }
 
     fn link_document(&mut self, change: common::DocumentLink) -> Result<Value> {

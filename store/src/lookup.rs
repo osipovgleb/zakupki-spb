@@ -1,4 +1,4 @@
-//! Local cross-profile search. The metadata projection never loads attachment bytes.
+//! Local workspace search. The metadata projection never loads attachment bytes.
 //! SQLite's built-in lower() folds ASCII only, so match Cyrillic in Rust.
 use std::collections::HashSet;
 
@@ -8,16 +8,11 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 const PAGE: usize = 30;
-const SUPPLIERS: &str = "
-    SELECT json_object('profile',profile,'supplier',json_extract(body,'$.name'),
-           'preferences',json_extract(body,'$.preferences'))
-    FROM profiles WHERE ?1 IS NULL OR profile=?1 ORDER BY profile";
 const PRICES: &str = "
-    SELECT json_set(i.body,'$.profile',i.profile,'$.supplier',json_extract(p.body,'$.name'))
-    FROM prices i JOIN profiles p USING(profile)
+    SELECT i.body FROM prices i
     WHERE ?1 IS NULL OR i.profile=?1 ORDER BY i.profile,i.sku";
 const CURRENT: &str = "
-    FROM cards c JOIN profiles p USING(profile)
+    FROM cards c
     JOIN purchase_identities i ON i.profile=c.profile AND i.purchase=c.purchase
     LEFT JOIN purchase_primary l ON l.source_key=i.source_key";
 const LATEST: &str = "
@@ -25,10 +20,11 @@ const LATEST: &str = "
         SELECT max(n.revision) FROM cards n
         WHERE n.profile=c.profile AND n.purchase=c.purchase)";
 const FIELDS: &str = "
-    'profile',c.profile,'supplier',json_extract(p.body,'$.name'),'id',c.purchase,'task',l.task,'source_key',i.source_key,
+    'profile',c.profile,'id',c.purchase,'task',l.task,'source_key',i.source_key,
     'title',json_extract(c.body,'$.title'),'url',json_extract(c.body,'$.url'),'stage',c.stage,
     'decision',json_extract(c.body,'$.decision'),'decision_url',json_extract(c.body,'$.decision_url'),
-    'summary',json_extract(c.body,'$.result.summary'),'evidence_url',json_extract(c.body,'$.result.evidence_url')";
+    'summary',json_extract(c.body,'$.result.summary'),'evidence_url',json_extract(c.body,'$.result.evidence_url'),
+    'price_kopecks',json_extract(c.body,'$.price_kopecks'),'delivery_date',json_extract(c.body,'$.delivery_date')";
 
 fn folded(text: &str) -> String {
     text.to_lowercase().replace('ё', "е")
@@ -49,9 +45,18 @@ fn group(
     let mut seen = HashSet::new();
     while let Some(row) = rows.next()? {
         let mut item: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if q.on_purchases_board
+            && unique
+            && !item["stage"]
+                .as_str()
+                .is_some_and(common::on_purchases_board)
+        {
+            continue;
+        }
         let stage = match item["stage"].as_str() {
             Some("inbox") => "входящие",
             Some("review") => "оценка",
+            Some("planned") => "запланирована",
             Some("bid") => "участвуем",
             Some("submitted") => "оферта подана",
             Some("won") => "выиграли",
@@ -111,8 +116,7 @@ pub fn search(db: &Connection, q: &WorkspaceSearch) -> Result<Value> {
     let purchases = format!(
         "SELECT json_object({FIELDS},'linked_tasks',json((SELECT json_group_array(k.task)
           FROM purchase_identities sibling JOIN kanzo_links k ON k.profile=sibling.profile AND k.purchase=sibling.purchase
-          WHERE sibling.source_key=i.source_key)), 'supplier_count', (SELECT count(DISTINCT sibling.profile)
-          FROM purchase_identities sibling WHERE sibling.source_key=i.source_key))
+          WHERE sibling.source_key=i.source_key)))
         {CURRENT} {LATEST}
         ORDER BY c.recorded_at DESC,c.profile,c.purchase"
     );
@@ -136,11 +140,16 @@ pub fn search(db: &Connection, q: &WorkspaceSearch) -> Result<Value> {
     for (kind, key, sql) in [
         (Purchases, "purchases", purchases.as_str()),
         (Contracts, "contracts", contracts.as_str()),
-        (Suppliers, "suppliers", SUPPLIERS),
         (Prices, "prices", PRICES),
     ] {
         if q.kind == All || q.kind == kind {
-            out[key] = group(db, sql, q, &words, kind == Purchases && q.unique_purchases)?;
+            out[key] = group(
+                db,
+                sql,
+                q,
+                &words,
+                kind == Purchases && (q.unique_purchases || q.on_purchases_board),
+            )?;
         }
     }
     Ok(out)

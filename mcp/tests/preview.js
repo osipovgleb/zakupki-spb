@@ -12,20 +12,16 @@ async function main() {
     if (!response.ok) throw new Error(`Cannot read preview asset ${route}: ${response.status}`);
     assets.set(route, {type: response.headers.get('content-type'), body: Buffer.from(await response.arrayBuffer())});
   }));
-  for (const [route, file] of [['/workspace/ui.js', 'ui.js'], ['/workspace/documents.js', 'documents.js'], ['/workspace/ui.css', 'ui.css'], ['/workspace/i18n/ru.js', 'i18n/ru.js']]) {
+  for (const [route, file] of [['/workspace/documents.js', 'documents.js'], ['/workspace/i18n/ru.js', 'i18n/ru.js']]) {
     assets.set(route, {type: route.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.resolve(__dirname, '../src', file))});
   }
   assets.set('/workspace/mascotkit.js', {type:'text/javascript',
     body:require('node:zlib').gunzipSync(fs.readFileSync(path.resolve(__dirname,'../src/mascotkit.js.gz')))});
-  for (const file of ['work.js','portraits.js','team.js','registry.js','feed-table.js','catalog.js','agents.js','registry.css','catalog.css','agents.css','team.css','mascots.css']) {
-    const suffix=file.split('.')[1];
-    const asset=assets.get('/workspace/ui.' + suffix);
-    const addition=fs.readFileSync(path.resolve(__dirname, '../src/' + file));
-    asset.body=Buffer.concat(suffix==='js'?[addition, Buffer.from('\n'), asset.body]:[asset.body, Buffer.from('\n'), addition]);
-  }
-  for(const suffix of ['js','css']){
-    const asset=assets.get('/workspace/ui.'+suffix);
-    asset.body=Buffer.concat([fs.readFileSync(path.resolve(__dirname,'../src/radar.'+suffix)),Buffer.from('\n'),asset.body]);
+  const src=path.resolve(__dirname,'../src');
+  const files=fs.readFileSync(path.join(src,'assets.list'),'utf8').trim().split(/\r?\n/);
+  for(const ext of ['js','css']){
+    const content=files.filter(f=>f.endsWith('.'+ext)).map(f=>fs.readFileSync(path.join(src,f),'utf8'));
+    assets.set('/workspace/ui.'+ext,{type:ext==='js'?'text/javascript':'text/css',body:Buffer.from(content.join('\n'))});
   }
   assets.get('/app.js').body = Buffer.from(assets.get('/app.js').body.toString().split('// Zakaz locale adapter.')[0] + '\n' + fs.readFileSync(path.resolve(__dirname, '../src/i18n/kanzo.js'), 'utf8'));
   const statuses = ['backlog', 'todo', 'doing', 'review', 'done'];
@@ -43,20 +39,22 @@ async function main() {
     if(['/workspace/research_board','/workspace/purchase_groups'].includes(url.pathname))return json({items:[]});
     if(['/workspace/notes_board','/workspace/notes_search'].includes(url.pathname))return json({items:[],next_offset:null});
     if(url.pathname==='/workspace/knowledge_get')return json({items:[],next_offset:null});
-    if(url.pathname==='/workspace/visit_summary')return json({cursor:0,items:[]});
+    if(url.pathname==='/workspace/board_field_layouts'){
+      return json(Object.fromEntries(['research','notes','purchases'].map(board=>
+        [board,{revision:0,hidden:[],fields:[]}])));
+    }
     if(url.pathname==='/workspace/registry_columns')return json({fields:[],rows:{}});
     if(url.pathname==='/workspace/registry_progress')return json({});
-    if(url.pathname==='/workspace/feed_read'||url.pathname==='/workspace/feed_status')return json({minutes:0,revision:0,target:20,data:{rows:[],total:0,pages:0}});
+    if(url.pathname==='/workspace/feed_read'||url.pathname==='/workspace/feed_status')return json({minutes:0,revision:0,data:{rows:[],total:0,pages:0}});
     if (request.method === 'POST' && url.pathname === '/workspace/workspace_search') {
       const page={items:[],next_offset:null};
-      return json({purchases:page,contracts:page,suppliers:page,prices:page});
+      return json({purchases:page,contracts:page,prices:page});
     }
     if (request.method === 'POST' && url.pathname === '/workspace/agents')return json({items:[]});
     if (request.method === 'POST' && url.pathname === '/workspace/pick')return json({
       rows:[{id:'123',title:'Поставка бумаги для офиса',customer:'Учебный центр · пример',offer_count:0,deadline:'2027-02-12T14:00',max_sum:'99000.00',detail_url:'https://example.org/123'}],
       shown:1,matched:1,all_pages_read:true,unique_seen:1
     });
-    if (request.method === 'POST' && url.pathname === '/workspace/profiles')return json({items:[],next_offset:null});
     if (request.method === 'POST' && url.pathname === '/workspace/settings') return json({roles: [], views: [], configured: false});
     if (request.method === 'POST' && url.pathname === '/workspace/task_context') return json({card: null, runs: []});
     if (request.method !== 'GET') return json({error: 'Forbidden'}, 403);
