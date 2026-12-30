@@ -73,16 +73,58 @@ function tenderMatch(r,q){
   const s=fold([r.id,r.number,r.title,r.customer,r.source_key?.split('estore:')[1]].join(' '));
   return !!q.trim()&&fold(q).trim().split(/\s+/).every(w=>s.includes(w));
 }
+// Kanzo builds collapse buttons only for backlog and done. Give every other
+// header the same controls before Kanzo lays out its 48px and 1fr tracks.
+function installColumnFolding(board){
+  const layout=showCollapsed,legacy=isCollapsed;
+  const key=status=>'zakaz.'+board()+'.collapsed.'+status;
+  const session=new Map();
+  isCollapsed=status=>{
+    const id=key(status);
+    const value=session.get(id)??localStorageGet(id);
+    if(value!=null)return value==='1';
+    return board()!=='notes'&&(status==='backlog'||status==='done')&&legacy(status);
+  };
+  setCollapsed=(status,collapsed)=>{
+    const id=key(status),value=collapsed?'1':'0';
+    session.set(id,value);
+    localStorageSet(id,value);
+    showCollapsed();
+    const col=Array.from(document.querySelectorAll('#columns > .column')).find(c=>c.dataset.status===status);
+    col?.scrollIntoView({block:'nearest',inline:'nearest'});
+  };
+  showCollapsed=()=>{
+    const columns=document.querySelectorAll('#columns > .column');
+    for(const col of columns){
+      if(col.querySelector('.collapse'))continue;
+      const {status}=col.dataset;
+      const toggle=el('button',{type:'button',class:'collapse',onclick:e=>{
+        e.stopPropagation();
+        setCollapsed(status,!isCollapsed(status));
+      }});
+      col.querySelector('h2').append(toggle);
+      col.addEventListener('click',()=>{if(isCollapsed(status))setCollapsed(status,false);});
+    }
+    layout();
+    for(const col of columns)columnToggleLabel(col);
+  };
+  showCollapsed();
+}
+function columnToggleLabel(col,label){
+  const heading=col.querySelector('h2');
+  const text=Array.from(heading.childNodes).find(n=>n.nodeType===3&&n.textContent.trim());
+  if(label&&text)text.textContent=label;
+  const toggle=heading.querySelector('.collapse');
+  if(toggle&&text){
+    const expanded=!col.classList.contains('collapsed');
+    toggle.title=(expanded?'Свернуть':'Развернуть')+' · '+text.textContent.trim();
+    toggle.setAttribute('aria-label',toggle.title);
+    toggle.setAttribute('aria-expanded',String(expanded));
+  }
+}
 function boardTitles(labels){
   for(const col of document.querySelectorAll('#columns .column')){
-    const text=Array.from(col.querySelector('h2').childNodes).find(n=>n.nodeType===3&&n.textContent.trim());
-    const label=labels[col.dataset.status];
-    if(text&&label)text.textContent=label;
-    const collapse=col.querySelector('.collapse');
-    if(collapse&&label){
-      const hint=(col.classList.contains('collapsed')?'Показать':'Свернуть')+' · '+label;
-      collapse.title=hint;collapse.setAttribute('aria-label',hint);
-    }
+    columnToggleLabel(col,labels[col.dataset.status]);
   }
   if(document.querySelector('#list-group')?.value==='status'){
     for(const h of document.querySelectorAll('#list h2')){

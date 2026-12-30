@@ -55,3 +55,38 @@ test('steps reflect the latest revision, including a pause and a failed restart'
   assert.equal(view.currentStep({...r,archived:true}),'В архиве');
   assert.match(view.currentStep({...r,revision:3,phase:'ready',events:[{kind:'chat_ready',revision:2}]}),/за вами/);
 });
+
+test('every column uses Kanzo folding, saved independently for each board',()=>{
+  const storage=new Map(),columns=[];
+  let board='research';
+  const env=vm.createContext({
+    localStorageGet:key=>storage.get(key),localStorageSet:(key,value)=>storage.set(key,value),
+    isCollapsed:s=>s==='done',document:{querySelector:()=>null,querySelectorAll:q=>q.startsWith('#columns')?columns:[]},
+    el:(_,attrs)=>({...attrs,setAttribute(key,val){this[key]=val;}}),
+    showCollapsed(){for(const col of columns)col.folded=env.isCollapsed(col.dataset.status);}
+  });
+  vm.runInContext(require('node:fs').readFileSync(require('node:path').resolve(__dirname,'../src/workflow.js'),'utf8'),env);
+  for(const status of ['todo','doing','review','approved','transferred','done','archive']){
+    const col={dataset:{status},childNodes:[{nodeType:3,textContent:status}],append(b){assert.ok(!this.toggle);this.toggle=b;},
+      addEventListener(_,fn){this.expand=fn;},querySelector(q){return q==='h2'?this:this.toggle;},scrollIntoView(){},
+      classList:{contains:()=>col.folded}};
+    columns.push(col);
+  }
+  env.installColumnFolding(()=>board);
+  env.boardTitles({archive:'Архив'});
+  assert.equal(columns.filter(c=>c.folded).length,1);
+  const archive=columns.at(-1);
+  archive.toggle.onclick({stopPropagation(){}});
+  assert.equal(archive.toggle['aria-expanded'],'false');
+  assert.equal(archive.toggle.title,'Развернуть · Архив');
+  for(board of ['notes','project.local.zakupki','project.local.office']){
+    env.showCollapsed();
+    assert.equal(archive.folded,false);
+    assert.equal(columns[5].folded,board!=='notes');
+  }
+  board='research';env.showCollapsed();
+  assert.equal(archive.folded,true);
+  archive.expand();
+  assert.equal(archive.folded,false);
+  assert.equal(archive.toggle['aria-expanded'],'true');
+});

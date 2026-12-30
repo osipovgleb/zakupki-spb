@@ -102,10 +102,12 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
  aside .nav .label{padding-block:10px 4px}
  #entities{padding-bottom:6px;margin-bottom:6px}
 }
+#columns>.column{min-width:0}
+#columns>.column.collapsed h2 .count{writing-mode:horizontal-tb}
+#columns>.column h2 .collapse{flex:none}
 @media(min-width:1170px) and (max-width:1390px){
  /* Kanzo sets a fixed 260px minimum inline. Keep four open lanes visible on laptops. */
  #columns:has(>.column:nth-child(4):last-child):not(:has(>.collapsed)){grid-template-columns:repeat(4,minmax(206px,1fr))!important}
- #columns>.column{min-width:0}
 }
 @media(max-width:1000px){
  .card.row .team-crew .team-caption{display:none}

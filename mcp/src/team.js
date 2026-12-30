@@ -205,18 +205,13 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   const boardHeader=renderHeader,boardColumns=renderColumns,boardCard=card;
   const boardOpen=openTask,boardLoad=loadBoard,boardSelect=changeSelected;
   const boardFilters=savedFilters,boardSetFilters=setFilters;
-  const boardCollapsed=isCollapsed,boardSetCollapsed=setCollapsed;
   savedFilters=()=>active==='notes'?notesFilters:boardFilters();
   setFilters=filters=>{
     if(active!=='notes')return boardSetFilters(filters);
     notesFilters=filters;drawNotes();
   };
-  isCollapsed=status=>active==='notes'?localStorageGet('zakaz.notes.collapsed.'+status)==='1':boardCollapsed(status);
-  setCollapsed=(status,collapsed)=>{
-    if(active!=='notes')return boardSetCollapsed(status,collapsed);
-    localStorageSet('zakaz.notes.collapsed.'+status,collapsed?'1':'0');
-    showCollapsed();
-  };
+  installColumnFolding(()=>active==='notes'?'notes':main.classList.contains('show-research')?'research':
+    'project.'+state.on+'.'+state.project);
   function onNotesBoard(draw){
     const board=state.board,project=state.project;
     const words=filterQuery().trim().toLowerCase().replace(/ё/g,'е').replace(/№\s*(?=\d)/g,'').split(/\s+/);
@@ -260,8 +255,6 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     onNotesBoard(boardColumns);
     boardTitles({todo:stateNames.inbox,review:stateNames.later,done:stateNames.done,archive:stateNames.archive});
     for(const column of document.querySelectorAll('#columns .column')){
-      const title=Array.from(column.querySelector('h2').childNodes).find(node=>node.nodeType===3&&node.textContent.trim());
-      if(title)title.textContent=stateNames[stateForStatus[column.dataset.status]];
       column.querySelector('h2 .status-icon')?.replaceWith(noteStatusIcon(column.dataset.status));
     }
   };
