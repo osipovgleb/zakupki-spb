@@ -131,7 +131,7 @@ fn check_selection(model: &Value, options: &Value) -> Result<()> {
 
 // A stdio server can trigger a macOS privacy prompt before the first model turn.
 // Inspect only the launch strings. Even resolving a symlink could touch the folder.
-fn needs_private_folder(server: &Value, home: &Path) -> bool {
+fn uses_folder(server: &Value, home: &Path, folders: &[&str]) -> bool {
     let protected = |word: &str| {
         let path = Path::new(word);
         [
@@ -142,11 +142,7 @@ fn needs_private_folder(server: &Value, home: &Path) -> bool {
         ]
         .into_iter()
         .filter_map(|root| path.strip_prefix(root).ok())
-        .any(|relative| {
-            ["Documents", "Desktop", "Downloads"]
-                .iter()
-                .any(|dir| relative.starts_with(dir))
-        })
+        .any(|relative| folders.iter().any(|dir| relative.starts_with(dir)))
     };
     let Some(command) = server["command"].as_str() else {
         return false;
@@ -168,20 +164,49 @@ fn needs_private_folder(server: &Value, home: &Path) -> bool {
         })
 }
 
-fn thread_servers(inherited: &Value, home: &Path, adapter: &Path) -> Value {
+fn thread_servers(
+    inherited: &Value,
+    home: &Path,
+    adapter: &Path,
+    documents_access: impl FnOnce() -> bool,
+) -> Value {
+    let documents = LazyLock::new(documents_access);
     let mut servers = json!({"zakaz-spb":{"command":adapter,"args":["stdio"],"enabled":true}});
     // Codex merges this table with personal settings. Omission alone still starts a server.
     if let Some(entries) = inherited.as_object() {
         for (name, server) in entries {
             if name != "zakaz-spb"
                 && server["enabled"] != false
-                && needs_private_folder(server, home)
+                && (uses_folder(server, home, &["Desktop", "Downloads"])
+                    || (uses_folder(server, home, &["Documents"]) && !*documents))
             {
                 servers[name] = json!({"enabled":false});
             }
         }
     }
     servers
+}
+
+fn configured_servers(server: &mut Server, cwd: &Path) -> Result<Value> {
+    let adapter = services::binary("zakupki-mcp")?;
+    let home = std::env::home_dir().context("Нет домашней папки")?;
+    let settings = server.request(4, "config/read", json!({"cwd":cwd,"includeLayers":false}))?;
+    Ok(thread_servers(
+        &settings["config"]["mcp_servers"],
+        &home,
+        &adapter,
+        // macOS remembers consent. Drop the directory handle without listing any files.
+        || fs::read_dir(home.join("Documents")).is_ok(),
+    ))
+}
+
+// Read only the launch configuration. Don't start a chat, a model turn or MCP tools.
+pub(crate) fn prepare_access() -> Result<()> {
+    let cwd = services::data()?.join("Agents");
+    if !cwd.is_symlink() {
+        configured_servers(&mut Server::connect()?, &cwd)?;
+    }
+    Ok(())
 }
 
 fn open_thread(
@@ -197,10 +222,7 @@ fn open_thread(
         !cwd.is_symlink(),
         "Проверьте папку Agents в данных приложения"
     );
-    let adapter = services::binary("zakupki-mcp")?;
-    let home = std::env::home_dir().context("Нет домашней папки")?;
-    let settings = server.request(4, "config/read", json!({"cwd":cwd,"includeLayers":false}))?;
-    let servers = thread_servers(&settings["config"]["mcp_servers"], &home, &adapter);
+    let servers = configured_servers(server, &cwd)?;
     let subagents = allows_subagents(options);
     let mut params = json!({
         "cwd":cwd, "model":model,
@@ -629,7 +651,7 @@ mod tests {
             "off":{"command":"~/Desktop/tool","enabled":false},
             "zakaz-spb":{"command":"/Users/test/Documents/old"}
         });
-        let overrides = thread_servers(&inherited, home, adapter);
+        let overrides = thread_servers(&inherited, home, adapter, || false);
         for name in ["shop", "desktop", "downloads", "shell", "flag"] {
             assert_eq!(overrides[name], json!({"enabled":false}), "{name}");
         }
@@ -637,11 +659,36 @@ mod tests {
             assert!(overrides.get(name).is_none(), "{name}");
         }
         assert_eq!(overrides["zakaz-spb"]["command"], json!(adapter));
-        let clean = thread_servers(&Value::Null, home, adapter);
+        let allowed = thread_servers(&inherited, home, adapter, || true);
+        for name in ["shop", "shell", "flag"] {
+            assert!(allowed.get(name).is_none(), "{name}");
+        }
+        for name in ["desktop", "downloads"] {
+            assert_eq!(allowed[name], json!({"enabled":false}), "{name}");
+        }
+        let clean = thread_servers(&Value::Null, home, adapter, || panic!());
         assert_eq!(
             clean,
             json!({"zakaz-spb":{"command":adapter,"args":["stdio"],"enabled":true}})
         );
+    }
+
+    #[test]
+    fn documents_check_requires_an_enabled_local_connection() {
+        let inherited = json!({
+            "disabled":{"command":"~/Documents/tool","enabled":false},
+            "mixed":{"command":"~/Downloads/tool","cwd":"~/Documents"},
+            "remote":{"url":"https://example.org/Documents"},
+            "zakaz-spb":{"command":"~/Documents/stale"}
+        });
+        let overrides = thread_servers(
+            &inherited,
+            Path::new("/Users/test"),
+            Path::new("/adapter"),
+            || panic!("no reason to ask for Documents access"),
+        );
+        assert_eq!(overrides["mixed"]["enabled"], false);
+        assert!(overrides.get("disabled").is_none());
     }
 
     #[test]

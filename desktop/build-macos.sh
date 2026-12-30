@@ -4,6 +4,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { echo "Нужен Mac с Apple Silicon" >&2; exit 1; }
 [[ $# == 0 || ( $# == 1 && $1 == --install ) ]] || exit 2
+identity_file="$HOME/Library/Application Support/Zakaz SPB Signing/identity"
+local_identity=""
+if [[ -n ${ZAKAZ_SIGN_IDENTITY:-} && $ZAKAZ_SIGN_IDENTITY != - ]]; then
+  signing=(--sign "$ZAKAZ_SIGN_IDENTITY")
+elif [[ -f "$identity_file" ]]; then
+  local_identity=$(cat "$identity_file")
+  [[ "$local_identity" =~ ^[A-F0-9]{40}$ ]] || { echo "Проверьте $identity_file" >&2; exit 1; }
+  signing=(--keychain "$HOME/Library/Keychains/login.keychain-db" --sign "$local_identity")
+elif [[ $# == 0 ]]; then
+  signing=(--sign -)
+else
+  echo "Перед установкой выполните desktop/setup-signing.sh или укажите ZAKAZ_SIGN_IDENTITY." >&2
+  exit 1
+fi
 if ! command -v cargo >/dev/null && [[ -x .local/cargo/bin/cargo ]]; then
   export CARGO_HOME="$PWD/.local/cargo" RUSTUP_HOME="$PWD/.local/rustup"
   export PATH="$CARGO_HOME/bin:$PATH"
@@ -46,9 +60,14 @@ for n in 16 32 128 256 512; do
   done
 done
 iconutil -c icns "$icons" -o "$resources/AppIcon.icns"
-for tool in "$bin"/*; do codesign --force --sign - "$tool"; done
-codesign --force --sign - "$app"
+for tool in "$bin"/*; do
+  [[ "$tool" == "$bin/zakaz-spb" ]] || codesign --force "${signing[@]}" "$tool"
+done
+codesign --force "${signing[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+if [[ -n "$local_identity" ]]; then
+  codesign --verify -R="identifier \"ru.zakaz-spb.desktop\" and certificate leaf = H\"$local_identity\"" "$app"
+fi
 dest="$work/Zakaz SPB.app"
 if [[ $# == 1 ]]; then
   mkdir -p "$HOME/Applications"

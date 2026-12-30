@@ -123,6 +123,10 @@ fn launch() -> Result<()> {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            std::thread::spawn(|| {
+                // Codex may be unavailable. Each chat also checks the current permissions.
+                let _ = agents::prepare_access();
+            });
             schedules::start(main);
             Ok(())
         })
