@@ -41,17 +41,10 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
                 (minutes == 0 || (5..=1440).contains(&minutes)) && (0..=1000).contains(&target),
                 bad("Интервал от 5 до 1440 минут или 0. Цель от 0 до 1000%.")
             );
-            let rules = v["rules"].as_array().ok_or_else(|| bad("Нужны правила"))?;
-            ensure!(
-                rules.len() <= 30
-                    && rules
-                        .iter()
-                        .all(|r| r["project"].as_str().is_some_and(valid_key)
-                            && r["term"].as_str().is_some_and(|s| required(s, 120))),
-                bad("Укажите проект и фразу для каждого правила")
-            );
-            let changed=db.execute("UPDATE feed SET minutes=?1,target=?2,rules=?3,revision=revision+1 WHERE revision=?4",
-                params![minutes,target,v["rules"].to_string(),v["revision"].as_i64()])?;
+            let changed = db.execute(
+                "UPDATE feed SET minutes=?1,target=?2,revision=revision+1 WHERE revision=?3",
+                params![minutes, target, v["revision"].as_i64()],
+            )?;
             ensure!(changed == 1, Fault::Conflict);
         }
         "feed_status" | "feed_read" => {}
@@ -59,7 +52,7 @@ pub fn feed(db: &Connection, op: &str, v: Value) -> Result<Value> {
     }
     let mut status: Value = serde_json::from_str(&db.query_row(
         "SELECT json_object(
-        'minutes',minutes,'target',target,'rules',json(rules),'revision',revision,
+        'minutes',minutes,'target',target,'revision',revision,
         'attempted',attempted,'refreshed',refreshed,'warning',warning,
         'due',minutes>0 AND (attempted=0 OR attempted+minutes*60<=?1)) FROM feed",
         [now],
@@ -97,9 +90,10 @@ fn forecast(e: &Estimate, target: u32) -> Result<Value> {
 }
 const LATEST:&str="SELECT r.body,r.recorded_at,
     json_extract(c.body,'$.title'),json_extract(c.body,'$.url'),json_extract(p.body,'$.name'),
-    (SELECT json_group_array(json_object('project',l.project,'task',l.task)) FROM kanzo_links l
-     WHERE l.profile=r.profile AND l.purchase=r.purchase)
+    (SELECT json_group_array(json_object('project',l.project,'task',l.task,'profile',l.profile,'id',l.purchase))
+     FROM purchase_locations l WHERE l.source_key=i.source_key), i.source_key
     FROM research r JOIN profiles p USING(profile)
+    JOIN purchase_identities i ON i.profile=r.profile AND i.purchase=r.purchase
     JOIN cards c ON c.profile=r.profile AND c.purchase=r.purchase AND c.revision=(
        SELECT max(n.revision) FROM cards n WHERE n.profile=r.profile AND n.purchase=r.purchase)
     WHERE r.revision=(SELECT max(t.revision) FROM research t WHERE t.profile=r.profile AND t.purchase=r.purchase)
@@ -120,6 +114,7 @@ fn latest(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<Ve
             item[*name] = json!(row.get::<_, String>(i + 1)?);
         }
         item["links"] = serde_json::from_str(row.get_ref(5)?.as_str()?)?;
+        item["source_key"] = json!(row.get::<_, String>(6)?);
         if !item["estimate"].is_null() {
             item["forecast"] =
                 forecast(&serde_json::from_value(item["estimate"].clone())?, target)?;
@@ -217,7 +212,14 @@ pub fn research(db: &mut Connection, op: &str, v: Value) -> Result<Value> {
             bad("Слишком много ссылок на заметки")
         );
         for note in &change.used_notes {
-            ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM notes WHERE note=?1 AND private=0 AND (profile IS NULL OR (profile=?2 AND purchase=?3)))",params![note,profile,id],|r|r.get::<_,bool>(0))?,bad("Заметка недоступна этому исследованию"));
+            ensure!(
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM notes WHERE note=?1)",
+                    [note],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                bad("Заметка не найдена")
+            );
         }
         ensure!(
             old["revision"] == change.revision && change.revision < u32::MAX,

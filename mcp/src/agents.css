@@ -1,37 +1,13 @@
-/* First visit and registry results share Kanzo's theme and typography. */
-#columns .first-run {width:min(100%,640px);max-width:none;padding:30px 26px;text-align:left}
-.first-caption {font-size:13px;color:var(--link);font-weight:550;letter-spacing:.01em}
-#columns .first-run h1 {font-size:clamp(26px,3vw,36px);letter-spacing:-.035em;margin:10px 0 8px;line-height:1.18}
-#columns .first-run p {font-size:16px;margin:0 0 24px;max-width:550px}
-.first-search {display:flex;gap:12px;align-items:center;padding:8px 8px 8px 16px;border-radius:16px;border:1px solid var(--border);background:var(--panel);box-shadow:0 4px 18px #0001}
-.first-search input {flex:1;min-width:0;background:none;border:0;color:var(--text);font-size:16px}
-.first-search .btn.primary {padding:12px 18px;white-space:nowrap}
-.first-examples,.first-other {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.first-examples {margin:16px 0 30px}
-.first-examples button,.first-other button {border:none;background:var(--field);border-radius:20px;font-size:13px;padding:6px 12px}
-.first-other {border-top:1px solid var(--border);gap:24px;padding-top:15px}
-.first-other button {background:none;padding:4px 0;color:var(--text);font-weight:500;font-size:14px}
-.first-examples button:hover {background:var(--active)}
-.first-other button:hover {text-decoration:underline}
-.first-search:focus-within,.first-run button:focus-visible,#purchase-dialog :is(button,summary,textarea,input,select):focus-visible {outline:2px solid var(--link);outline-offset:2px}
-#purchase-dialog:has(.agent-pane,.discovery) {width:min(620px,94vw)}
-#purchase-dialog :is(.agent-pane,.discovery) {margin-top:12px;overflow-wrap:anywhere}
-.lot-form,.agent-picker,.skill-row>div,.lot-top,.agent-entry {display:flex;align-items:center;gap:10px}
-.lot-form,.agent-picker {align-items:end}
-.lot-form label:first-child,.agent-picker label,.agent-entry>div {flex:1;min-width:0}
-.lot-form label:nth-child(2) {width:26%}
+#purchase-dialog :is(button,summary,textarea,input,select):focus-visible {outline:2px solid var(--link);outline-offset:2px}
+#purchase-dialog .agent-pane {margin-top:12px;overflow-wrap:anywhere}
+.agent-picker,.skill-row>div {display:flex;align-items:center;gap:10px}
+.agent-picker {align-items:end}
+.agent-picker label {flex:1;min-width:0}
 #purchase-dialog .agent-picker button {padding:11px 15px}
-.lot,.agent-entry {border-top:1px solid var(--border);padding:15px 0}
-.lot-top {justify-content:space-between;align-items:start}
-.lot a {color:var(--link);font-weight:550;font-size:15px}
-.lot strong {white-space:nowrap;font-variant-numeric:tabular-nums}
-.lot-details {font-size:13px}
-#purchase-dialog .lot p,#purchase-dialog .agent-entry p {margin:4px 0}
-#purchase-dialog .lot .entity-actions {margin-top:10px}
 #purchase-dialog .agent-pane h3 {font-size:15px;margin:18px 0 8px}
 #purchase-dialog .agent-pane p {margin:8px 0 14px}
 #purchase-dialog .agent-pane :is(details textarea,details input,details select) {margin-top:8px}
-#purchase-dialog .agent-pane button:not(.do):hover,#purchase-dialog .discovery button:not(.do):hover {background:var(--active)}
+#purchase-dialog .agent-pane button:not(.do):hover {background:var(--active)}
 .skill-row {margin-bottom:14px;padding-left:12px;border-left:2px solid var(--active)}
 .skill-row textarea {display:block;margin-top:6px}
 #purchase-dialog .agent-docs label {display:flex;align-items:center;gap:10px;flex-direction:row-reverse;justify-content:flex-end;color:var(--text)}
@@ -39,15 +15,6 @@
 #purchase-dialog .agent-pane .session-link {display:block;white-space:normal;text-align:left;width:100%;margin-bottom:5px}
 .agent-reply {white-space:pre-wrap;line-height:1.6;margin:14px 0;user-select:text;max-height:44vh;overflow:auto}
 .agent-reply:not(:empty) {padding:14px;background:var(--field);border-radius:10px}
-@media(max-width:600px){
-  .lot-top,.agent-entry,.lot-form,.first-search {flex-wrap:wrap}
-  .agent-entry>div,.first-search .btn.primary {flex-basis:100%}
-  .lot-form label:first-child {flex-basis:100%}
-  .lot-form label:nth-child(2){flex:1}
-  #columns .first-run {padding:16px}
-  #columns .first-run p {font-size:14px}
-}
-#columns .first-run button {margin-top:0}
 #purchase-dialog .agent-options label {display:flex;align-items:center;gap:10px;flex-direction:row-reverse;justify-content:flex-end;color:var(--text)}
 #purchase-dialog .agent-options input {width:auto;margin:0}
 #purchase-dialog .agent-pane button[hidden]{display:none}
@@ -58,7 +25,6 @@
 .chat-line.user {padding:8px 14px 12px;margin:8px 0 8px 12%;background:var(--field);border-radius:14px}
 .chat-line.event {color:var(--muted);font-size:13px}
 .chat-line.error {color:var(--danger)}
-@media(max-width:700px){aside>.agent-nav{display:inline-flex;width:auto}}
 #purchase-dialog:has(.agent-pane) {width:min(740px,94vw)}
 #purchase-dialog:has(.agent-reply) {width:min(820px,94vw)}
 #purchase-dialog .agent-pane [hidden] {display:none!important}
@@ -81,7 +47,7 @@
 #purchase-dialog .agent-pane [role=status]:empty{margin:0}
 #purchase-dialog .plan-row {border-top:1px solid var(--border);padding:14px 0 0}
 .plan-row small {display:block;color:var(--muted);margin:5px 0;font-size:13px}
-.plan-row p,.agent-entry p {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.plan-row p {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .agent-reply {max-height:43vh;scrollbar-gutter:stable}
 .chat-line a {color:var(--link);text-decoration:underline}
 @media(max-width:610px){

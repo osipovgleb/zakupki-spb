@@ -39,13 +39,13 @@ pub fn router(g: Gateway) -> Router {
                         "\n",
                         include_str!("registry.js"),
                         "\n",
+                        include_str!("feed-table.js"),
+                        "\n",
                         include_str!("radar.js"),
                         "\n",
                         include_str!("catalog.js"),
                         "\n",
                         include_str!("agents.js"),
-                        "\n",
-                        include_str!("discovery.js"),
                         "\n",
                         include_str!("ui.js")
                     ),
@@ -131,17 +131,18 @@ async fn command(
         "settings" => g.settings().await,
         "pick" | "detail_cached" => g.dispatch(&op, v).await,
         "detail_refresh" => crate::registry::refresh(&g, v).await,
-        "registry_progress" => g.post(STORE, "registry_progress", json!({})).await,
-        "notes_board" | "note_save" | "note_delete" | "visit_summary" | "visit_read"
+        "registry_progress" | "registry_columns" => g.post(STORE, &op, v).await,
+        "notes_board" | "note_save" | "note_move" | "note_delete" | "visit_summary"
+        | "visit_read"
             if !common::runtime::DESKTOP =>
         {
             g.post(STORE, &op, v).await
         }
-        "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply" | "work_board"
-        | "work_move" | "agents" | "agent_get" | "agent_save" => g.post(STORE, &op, v).await,
-        "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents" => {
-            g.post(STORE, &op, v).await
-        }
+        "knowledge_get" | "knowledge_save" | "notes_search" | "research_reply" | "agents"
+        | "agent_get" | "agent_save" => g.post(STORE, &op, v).await,
+        "workspace_search" | "profile_get" | "profiles" | "card_history" | "documents"
+        | "purchase_groups" | "document_link" => g.post(STORE, &op, v).await,
+        "purchase_board_remove" => g.post(STORE, &op, v).await,
         "purchase_save" => crate::board::save(&g, v).await,
         "supplier_save" => crate::board::supplier(&g, v).await,
         "kanzo_publish" => g.publish(v).await,
@@ -183,6 +184,17 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
         .path_and_query()
         .map(|s| s.as_str())
         .unwrap_or("/");
+    let method = req.method().clone();
+    if method == Method::GET && path == "/api/board" {
+        let result = match reqwest::Url::parse(&format!("{KANZO}{pq}")) {
+            Ok(url) => g.purchase_board(url).await,
+            Err(error) => Err(error.into()),
+        };
+        return match result {
+            Ok(data) => Json(data).into_response(),
+            Err(error) => workspace_error(error.to_string()),
+        };
+    }
     let mut upstream = g
         .client
         .request(req.method().clone(), format!("{KANZO}{pq}"));
@@ -192,6 +204,48 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
     let Ok(body) = to_bytes(req.into_body(), 8 * 1024 * 1024).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
+    let fields = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    let affected =
+        if method == Method::DELETE || (method == Method::PATCH && !fields["project"].is_null()) {
+            path.strip_prefix("/api/tasks/")
+                .and_then(|id| id.parse::<i64>().ok())
+                .into_iter()
+                .collect()
+        } else if method == Method::POST && path == "/api/tasks/bulk" && fields["delete"] == true {
+            fields["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64)
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+    if !affected.is_empty() {
+        let groups = match g.post(STORE, "purchase_groups", json!({})).await {
+            Ok(groups) => groups,
+            Err(error) => return workspace_error(error.to_string()),
+        };
+        if groups["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| {
+                group["links"].as_array().into_iter().flatten().any(|link| {
+                    link["task"]
+                        .as_i64()
+                        .is_some_and(|id| affected.contains(&id))
+                })
+            })
+        {
+            return workspace_error(
+                "Для закупки используйте «Добавить на доску» или «Убрать с доски»",
+            );
+        }
+    }
+    if method == Method::DELETE && path == "/api/projects/zakupki" {
+        return workspace_error("Основная доска закупок защищена от удаления");
+    }
     let Ok(res) = upstream.body(body).send().await else {
         return (
             StatusCode::BAD_GATEWAY,
@@ -201,6 +255,17 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
     };
     let mut builder = Response::builder().status(res.status());
     let success = res.status().is_success();
+    if success
+        && method == Method::DELETE
+        && let Some(project) = path
+            .strip_prefix("/api/projects/")
+            .filter(|p| !p.contains('/'))
+        && let Err(error) = g
+            .post(STORE, "purchase_board_clear", json!({"project":project}))
+            .await
+    {
+        return workspace_error(error.to_string());
+    }
     for key in [
         "content-type",
         "content-security-policy",
@@ -214,7 +279,19 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
     let Ok(data) = res.bytes().await else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let out = if path == "/" {
+    let out = if method == Method::GET && path == "/api/search" && success {
+        let groups = match g.post(STORE, "purchase_groups", json!({})).await {
+            Ok(groups) => groups,
+            Err(error) => return workspace_error(error.to_string()),
+        };
+        let mut tasks: Vec<Value> = match serde_json::from_slice(&data) {
+            Ok(tasks) => tasks,
+            Err(error) => return workspace_error(error.to_string()),
+        };
+        let hidden = crate::kanzo::hidden_purchase_tasks(&groups);
+        tasks.retain(|task| !task["id"].as_i64().is_some_and(|id| hidden.contains(&id)));
+        Body::from(serde_json::to_vec(&tasks).unwrap())
+    } else if path == "/" {
         Body::from(
             String::from_utf8_lossy(&data)
                 .replace(
@@ -237,4 +314,12 @@ async fn proxy(State(g): State<Gateway>, req: Request) -> Response {
         Body::from(data)
     };
     builder.body(out).unwrap()
+}
+
+fn workspace_error(message: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error":message.into()})),
+    )
+        .into_response()
 }

@@ -33,16 +33,11 @@
 .registry-line strong{white-space:nowrap}
 .registry-content li details,.registry-content details details{margin-top:6px}
 .registry-content li summary{color:var(--muted);font-size:12px;font-weight:400}
-#radar .feed-row:has([aria-expanded=true]){background:var(--hover);box-shadow:inset 3px 0 var(--link);padding-left:12px}
+#radar .feed-row:has([aria-expanded=true]){background:var(--hover);box-shadow:inset 3px 0 var(--link)}
 @media(min-width:1070px){
   #radar.reading-purchase{margin-right:var(--drawer-width)}
 }
 @media(min-width:1070px) and (max-width:1650px){
-  .reading-purchase .feed-row{display:flex;flex-wrap:wrap;gap:9px 16px}
-  .reading-purchase .feed-row>:first-child{flex-basis:100%}
-  .reading-purchase .feed-row>button{margin-left:auto}
-  .reading-purchase .feed-row>:nth-child(4)::before{content:"Оферт "}
-  .reading-purchase .feed-label{display:none}
   #radar.reading-purchase header .info{flex-basis:170px}
   .reading-purchase .radar-content{padding-inline:16px}
   .reading-purchase :is(.radar-filters,.radar-status,.radar-problem){margin-inline:16px}

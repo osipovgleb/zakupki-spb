@@ -176,8 +176,8 @@ fn migration_preserves_first_version() {
 
 fn document_meta(profile: &str, id: &str, filename: &str) -> DocumentUpload {
     DocumentUpload {
-        profile: profile.into(),
-        id: id.into(),
+        profile: Some(profile.into()),
+        id: Some(id.into()),
         filename: filename.into(),
         kind: DocumentKind::Contract,
     }
@@ -200,31 +200,34 @@ fn documents_belong_to_purchase_and_survive_card_and_task_changes() {
     let id = saved["document"].as_i64().unwrap();
     assert_eq!(
         db.document(
-            CardKey {
+            Some(CardKey {
                 profile: "office".into(),
                 id: "123".into()
-            },
+            }),
             id
         )
         .unwrap(),
-        ("Договор.pdf".into(), bytes.clone())
+        (
+            "Договор.pdf".into(),
+            documents::DocumentData::Inline(bytes.clone())
+        )
     );
     assert!(
         db.document(
-            CardKey {
+            Some(CardKey {
                 profile: "other".into(),
                 id: "123".into()
-            },
+            }),
             id
         )
         .is_err()
     );
     assert!(
         db.document(
-            CardKey {
+            Some(CardKey {
                 profile: "office".into(),
                 id: "456".into()
-            },
+            }),
             id
         )
         .is_err()
@@ -262,15 +265,15 @@ fn documents_belong_to_purchase_and_survive_card_and_task_changes() {
     );
     assert_eq!(
         db.document(
-            CardKey {
+            Some(CardKey {
                 profile: "office".into(),
                 id: "123".into()
-            },
+            }),
             id
         )
         .unwrap()
         .1,
-        bytes
+        documents::DocumentData::Inline(bytes)
     );
     let duplicate = documents::save(
         &mut db,
@@ -285,6 +288,49 @@ fn documents_belong_to_purchase_and_survive_card_and_task_changes() {
             .unwrap()
             .len(),
         2
+    );
+}
+
+#[test]
+fn standalone_document_can_be_found_linked_and_detached() {
+    let mut db = db();
+    handle(&mut db, "card_save", card()).unwrap();
+    let file = documents::save(
+        &mut db,
+        DocumentUpload {
+            profile: None,
+            id: None,
+            filename: "Условия поставки.pdf".into(),
+            kind: DocumentKind::Other,
+        },
+        b"local document".to_vec(),
+    )
+    .unwrap();
+    let document = file["document"].as_i64().unwrap();
+    let found = handle(
+        &mut db,
+        "workspace_search",
+        json!({"query":"условия поставки","kind":"contracts"}),
+    )
+    .unwrap();
+    assert_eq!(found["contracts"]["items"][0]["document"], document);
+    assert!(found["contracts"]["items"][0]["profile"].is_null());
+    let change = json!({"document":document,"revision":1,"profile":"office","id":"123"});
+    assert!(handle(&mut db, "document_link", change.clone()).is_ok());
+    assert!(handle(&mut db, "document_link", change).is_err());
+    let attached = handle(&mut db, "documents", json!({"profile":"office","id":"123"})).unwrap();
+    assert_eq!(attached["items"][0]["document"], document);
+    handle(
+        &mut db,
+        "document_link",
+        json!({"document":document,"revision":2}),
+    )
+    .unwrap();
+    let (name, bytes) = db.document(None, document).unwrap();
+    assert_eq!(name, "Условия поставки.pdf");
+    assert_eq!(
+        bytes,
+        documents::DocumentData::Inline(b"local document".to_vec())
     );
 }
 
@@ -318,14 +364,6 @@ fn invalid_uploads_cannot_create_orphan_documents() {
         )
         .is_err()
     );
-    assert!(
-        documents::save(
-            &mut db,
-            document_meta("office", "123", "file.pdf"),
-            vec![0; DOCUMENT_MAX_BYTES + 1]
-        )
-        .is_err()
-    );
     assert_eq!(
         handle(&mut db, "documents", json!({"profile":"office"})).unwrap()["items"],
         json!([])
@@ -343,31 +381,29 @@ fn document_migration_and_bytes_survive_reopening() {
     old.execute("INSERT INTO profiles VALUES('office',1,'{}')", [])
         .unwrap();
     old.execute("INSERT INTO cards(profile,purchase,revision,stage,body) VALUES('office','123',1,'review',?1)",[card().to_string()]).unwrap();
+    old.execute_batch(include_str!("../migrations/003.sql"))
+        .unwrap();
+    old.execute(
+        "INSERT INTO contract_documents(profile,purchase,filename,kind,content)
+      VALUES('office','123','contract.pdf','contract',?1)",
+        [b"persistent bytes".as_slice()],
+    )
+    .unwrap();
+    let saved = old.last_insert_rowid();
     drop(old);
-    let saved = {
-        let mut db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
-        documents::save(
-            &mut db,
-            document_meta("office", "123", "contract.pdf"),
-            b"persistent bytes".to_vec(),
-        )
-        .unwrap()["document"]
-            .as_i64()
-            .unwrap()
-    };
     for _ in 0..2 {
         let db = sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
         assert_eq!(
             db.document(
-                CardKey {
+                Some(CardKey {
                     profile: "office".into(),
                     id: "123".into()
-                },
+                }),
                 saved
             )
             .unwrap()
             .1,
-            b"persistent bytes"
+            documents::DocumentData::Inline(b"persistent bytes".to_vec())
         );
     }
     std::fs::remove_file(path).unwrap();
@@ -391,11 +427,17 @@ fn workspace_search_is_cross_profile_and_never_reads_old_decisions_or_file_bytes
         json!({"profile":"office","id":"123","task":22}),
     )
     .unwrap();
+    handle(
+        &mut db,
+        "link",
+        json!({"profile":"office","id":"123","project":"paper","task":23}),
+    )
+    .unwrap();
     documents::save(
         &mut db,
         DocumentUpload {
-            profile: "office".into(),
-            id: "123".into(),
+            profile: Some("office".into()),
+            id: Some("123".into()),
             filename: "Счёт-2027.pdf".into(),
             kind: DocumentKind::Invoice,
         },
@@ -405,6 +447,15 @@ fn workspace_search_is_cross_profile_and_never_reads_old_decisions_or_file_bytes
     let results = handle(&mut db, "workspace_search", json!({"query":"КОМПАНИЯ"})).unwrap();
     assert_eq!(results["suppliers"]["items"].as_array().unwrap().len(), 2);
     assert_eq!(results["purchases"]["items"].as_array().unwrap().len(), 2);
+    let office = &results["purchases"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["profile"] == "office")
+        .unwrap()["linked_tasks"];
+    assert_eq!(office.as_array().unwrap().len(), 2);
+    assert!(office.as_array().unwrap().contains(&json!(22)));
+    assert!(office.as_array().unwrap().contains(&json!(23)));
     assert_eq!(results["contracts"]["items"][0]["task"], 22);
     assert!(!results.to_string().contains("confidential"));
     for query in [
@@ -549,8 +600,7 @@ fn chat_history_survives_restart_compaction_and_pagination() {
 #[test]
 fn feed_keeps_last_snapshot_and_config_during_outage() {
     let mut db = db();
-    let mut config =
-        json!({"revision":0,"minutes":0,"target":20,"rules":[{"project":"pens","term":"Ручки"}]});
+    let mut config = json!({"revision":0,"minutes":0,"target":20});
     assert!(handle(&mut db, "feed_configure", config.clone()).is_ok());
     assert!(handle(&mut db, "feed_configure", config.clone()).is_err());
     config["revision"] = json!(1);
@@ -563,32 +613,71 @@ fn feed_keeps_last_snapshot_and_config_during_outage() {
     assert_eq!(cached["data"], feed);
     assert_eq!(cached["due"], 0);
     assert_eq!(cached["warning"], "Нет связи");
-    assert_eq!(cached["rules"][0]["project"], "pens");
+    assert!(cached.get("rules").is_none());
+    assert_eq!(cached["minutes"], 0);
 }
 
 #[test]
-fn multiple_boards_share_purchase_but_not_task_or_contract_stage() {
+fn multiple_boards_and_suppliers_share_one_task_with_separate_results() {
     let mut db = db();
     handle(&mut db, "card_save", card()).unwrap();
     let key = json!({"profile":"office","id":"123"});
-    for (project, task) in [("zakupki", 3), ("pens", 8)] {
+    let mut alternate = card();
+    alternate["profile"] = json!("other");
+    alternate["decision"] = json!("Другой результат");
+    handle(&mut db, "card_save", alternate).unwrap();
+    let other = json!({"profile":"other","id":"123"});
+    handle(
+        &mut db,
+        "link",
+        json!({"profile":"office","id":"123","task":3}),
+    )
+    .unwrap();
+    for project in ["pens", "district"] {
         let r = handle(
             &mut db,
-            "link",
-            json!({"profile":"office","id":"123","project":project,"task":task}),
+            "purchase_board_add",
+            json!({"profile":"other","id":"123","project":project}),
         )
         .unwrap();
-        assert_eq!(r["task"], task);
-        assert_eq!(
-            handle(&mut db, "task_context", json!({"task":task})).unwrap()["card"]["id"],
-            "123"
-        );
+        assert_eq!(r["task"], 3);
     }
-    assert_eq!(handle(&mut db, "link", key.clone()).unwrap()["task"], 3);
-    let purchases = handle(&mut db, "workspace_search", json!({})).unwrap();
+    assert_eq!(handle(&mut db, "link", other.clone()).unwrap()["task"], 3);
+    let groups = handle(&mut db, "purchase_groups", other.clone()).unwrap();
+    assert_eq!(groups["items"][0]["members"].as_array().unwrap().len(), 2);
+    assert_eq!(groups["items"][0]["links"].as_array().unwrap().len(), 3);
+    handle(
+        &mut db,
+        "purchase_board_remove",
+        json!({"task":3,"project":"district"}),
+    )
+    .unwrap();
+    let ignored = handle(
+        &mut db,
+        "purchase_board_add",
+        json!({"profile":"other","id":"123","project":"district","automatic":true}),
+    );
+    assert!(ignored.is_err());
+    let group = handle(&mut db, "purchase_groups", key.clone()).unwrap();
+    assert_eq!(group["items"][0]["excluded_projects"], json!(["district"]));
+    let purchases = handle(
+        &mut db,
+        "workspace_search",
+        json!({"unique_purchases":true}),
+    )
+    .unwrap();
     assert_eq!(purchases["purchases"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(purchases["purchases"]["items"][0]["supplier_count"], 2);
+    assert_eq!(purchases["purchases"]["items"][0]["task"], 3);
     let queue = handle(&mut db, "research_enqueue", key.clone()).unwrap();
     assert_eq!(queue["links"].as_array().unwrap().len(), 2);
+    assert!(
+        queue["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|link| link["task"] == 3)
+    );
     let mut update = json!({"profile":"office","id":"123","phase":"pricing","revision":1,"note":"Проверено 6","next_action":"Остальные позиции","risks":"Упаковка","estimate":{"total":62,"priced":6,"bid_kopecks":10800000,"cost_kopecks":2000000,"overhead_included":false}});
     let partial = handle(&mut db, "research_update", update.clone()).unwrap();
     assert_eq!(partial["forecast"]["remaining_kopecks"], 7000000);
@@ -725,14 +814,36 @@ fn work_board_moves_are_versioned_and_chat_state_is_private() {
 }
 
 #[test]
-fn notes_and_knowledge_respect_scope_privacy_and_revisions() {
+fn knowledge_entries_have_unique_latin_names_and_revision_checks() {
     let mut db = db();
-    let base = json!({"revision":0,"interests":" Бумага ","rules":"Доставка утром"});
+    let base = json!({"revision":0,"title":" Бумага А4 ","description":" Доставка утром "});
     let saved = handle(&mut db, "knowledge_save", base.clone()).unwrap();
-    assert_eq!(saved["interests"], "Бумага");
-    assert!(handle(&mut db, "knowledge_save", base).is_err());
-    assert_eq!(handle(&mut db, "knowledge_get", json!({})).unwrap(), saved);
+    assert_eq!(saved["code"], "bumaga-a4");
+    assert_eq!(saved["title"], "Бумага А4");
+    assert_eq!(saved["description"], "Доставка утром");
+    let second = handle(&mut db, "knowledge_save", base).unwrap();
+    assert_eq!(second["code"], "bumaga-a4-2");
+    assert_ne!(saved["knowledge"], second["knowledge"]);
 
+    let filtered = handle(&mut db, "knowledge_get", json!({"code":"BUMAGA-A4"})).unwrap();
+    assert_eq!(filtered["items"], json!([saved]));
+    let duplicate =
+        json!({"revision":0,"code":"BUMAGA A4","title":"Бумага","description":"Доставка"});
+    assert!(handle(&mut db, "knowledge_save", duplicate).is_err());
+    let mut edit = saved.clone();
+    edit["code"] = json!("Paper_A4");
+    let renamed = handle(&mut db, "knowledge_save", edit.clone()).unwrap();
+    assert_eq!(renamed["code"], "paper_a4");
+    assert_eq!(renamed["knowledge"], saved["knowledge"]);
+    assert_eq!(renamed["revision"], 2);
+    assert!(handle(&mut db, "knowledge_save", edit).is_err());
+    let old = handle(&mut db, "knowledge_get", json!({"code":"bumaga-a4"})).unwrap();
+    assert_eq!(old["items"], json!([]));
+}
+
+#[test]
+fn notes_support_search_scope_and_revisions() {
+    let mut db = db();
     handle(&mut db, "card_save", card()).unwrap();
     handle(
         &mut db,
@@ -740,9 +851,9 @@ fn notes_and_knowledge_respect_scope_privacy_and_revisions() {
         json!({"profile":"office","id":"123"}),
     )
     .unwrap();
-    let mut note = json!({"revision":0,"text":"Зелёная бумага","state":"later","reminder":"2028-02-29T12:30","private":true});
-    let secret = handle(&mut db, "note_save", note.clone()).unwrap();
-    note["private"] = json!(false);
+    let mut note =
+        json!({"revision":0,"text":"Зелёная бумага","state":"later","reminder":"2028-02-29T12:30"});
+    let timed = handle(&mut db, "note_save", note.clone()).unwrap();
     note["reminder"] = json!("2027-02-29T12:30");
     assert!(handle(&mut db, "note_save", note.clone()).is_err());
     note["reminder"] = Value::Null;
@@ -766,19 +877,26 @@ fn notes_and_knowledge_respect_scope_privacy_and_revisions() {
             "notes_search",
             json!({"query":"БУМАГА зелен","profile":"office","id":"123"})
         ),
-        [linked["note"].clone(), global["note"].clone()]
+        [
+            linked["note"].clone(),
+            global["note"].clone(),
+            timed["note"].clone()
+        ]
     );
     for q in [
         json!({"profile":"other","id":"123"}),
         json!({"profile":"office","id":"456"}),
     ] {
-        assert_eq!(list(&mut db, "notes_search", q), [global["note"].clone()]);
+        assert_eq!(
+            list(&mut db, "notes_search", q),
+            [global["note"].clone(), timed["note"].clone()]
+        );
     }
     assert!(handle(&mut db, "notes_search", json!({"private":true})).is_err());
-    for key in [secret["note"].clone(), json!(999)] {
-        let event = json!({"profile":"office","id":"123","revision":1,"phase":"specs","note":"Состав","next_action":"Цены","used_notes":[key]});
-        assert!(handle(&mut db, "research_update", event).is_err());
-    }
+    let mut event = json!({"profile":"office","id":"123","revision":1,"phase":"specs","note":"Состав","next_action":"Цены","used_notes":[999]});
+    assert!(handle(&mut db, "research_update", event.clone()).is_err());
+    event["used_notes"] = json!([timed["note"], linked["note"]]);
+    handle(&mut db, "research_update", event).unwrap();
     note["note"] = linked["note"].clone();
     note["revision"] = linked["revision"].clone();
     note["state"] = json!("done");
@@ -788,8 +906,59 @@ fn notes_and_knowledge_respect_scope_privacy_and_revisions() {
     handle(&mut db, "note_delete", moved).unwrap();
     assert_eq!(
         list(&mut db, "notes_search", json!({})),
-        [global["note"].clone()]
+        [global["note"].clone(), timed["note"].clone()]
     );
+}
+
+#[test]
+fn notes_can_be_reordered_and_moved_together_without_overwriting_edits() {
+    let mut db = db();
+    let reminder = "2028-03-01T17:00";
+    let mut create = |text: &str, state: &str| {
+        handle(
+            &mut db,
+            "note_save",
+            json!({
+                "revision":0,"text":text,"state":state,
+                "reminder":(state=="later").then_some(reminder)
+            }),
+        )
+        .unwrap()["note"]
+            .as_i64()
+            .unwrap()
+    };
+    let first = create("Первая", "later");
+    let second = create("Вторая", "later");
+    let third = create("Третья", "inbox");
+    let move_one = |db: &mut sqlite::Sqlite, note, revision, before| {
+        handle(
+            db,
+            "note_move",
+            json!({
+                "items":[{"note":note,"revision":revision}], "state":"later","before":before
+            }),
+        )
+    };
+    move_one(&mut db, first, 1, second).unwrap();
+    move_one(&mut db, third, 1, second).unwrap();
+    let all = handle(&mut db, "notes_board", json!({})).unwrap();
+    let notes = all["items"].as_array().unwrap();
+    assert_eq!(
+        notes
+            .iter()
+            .map(|n| n["note"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [first, third, second]
+    );
+    assert_eq!(notes[0]["reminder"], reminder);
+    let items = json!([{"note":first,"revision":2},{"note":third,"revision":1}]);
+    assert!(handle(&mut db, "note_move", json!({"items":items,"state":"inbox"})).is_err());
+    assert_eq!(handle(&mut db, "notes_board", json!({})).unwrap(), all);
+    let items = json!([{"note":first,"revision":2},{"note":third,"revision":2}]);
+    handle(&mut db, "note_move", json!({"items":items,"state":"inbox"})).unwrap();
+    let all = handle(&mut db, "notes_board", json!({})).unwrap();
+    assert_eq!(all["items"][0]["state"], "inbox");
+    assert!(all["items"][0]["reminder"].is_null());
 }
 
 #[test]
@@ -809,7 +978,7 @@ fn research_replies_resume_once_and_acknowledge_only_the_seen_digest() {
     let note = handle(
         &mut db,
         "note_save",
-        json!({"revision":0,"text":"Включить сборку","state":"inbox","private":false}),
+        json!({"revision":0,"text":"Включить сборку","state":"inbox"}),
     )
     .unwrap();
     let update = json!({"profile":"office","id":"123","revision":1,"phase":"ready","note":"Сверил","risks":"Тара",

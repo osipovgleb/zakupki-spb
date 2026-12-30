@@ -24,10 +24,10 @@ const AREAS: &[Area] = &[
     },
     Area {
         key: "knowledge",
-        label: "Общие знания и интересы",
-        count: "SELECT count(*) FROM knowledge WHERE interests!='' OR rules!=''",
+        label: "Знания",
+        count: "SELECT count(*) FROM knowledge_entries",
         requires: &[],
-        clear: "UPDATE knowledge SET interests='',rules='',revision=revision+1",
+        clear: "DELETE FROM knowledge_entries",
     },
     Area {
         key: "schedules",
@@ -76,7 +76,7 @@ const AREAS: &[Area] = &[
         label: "Проекты и задачи Kanzo",
         count: "",
         requires: &[],
-        clear: "DELETE FROM research_replies; DELETE FROM kanzo_links; DELETE FROM agent_runs; UPDATE chats SET task=NULL; DELETE FROM work_state WHERE item LIKE 'task:%'; UPDATE feed SET rules='[]',revision=revision+1",
+        clear: "DELETE FROM research_replies; DELETE FROM purchase_boards; DELETE FROM kanzo_links; DELETE FROM agent_runs; UPDATE chats SET task=NULL; DELETE FROM work_state WHERE item LIKE 'task:%'",
     },
     Area {
         key: "views",
@@ -90,11 +90,11 @@ const AREAS: &[Area] = &[
         label: "Исследования и расчёты",
         count: "SELECT count(*) FROM research WHERE revision=1",
         requires: &[],
-        clear: "DELETE FROM changes_since_visit WHERE profile IS NOT NULL; UPDATE notes SET profile=NULL,purchase=NULL,private=1,revision=revision+1 WHERE profile IS NOT NULL; DELETE FROM research",
+        clear: "DELETE FROM changes_since_visit WHERE profile IS NOT NULL; DELETE FROM research",
     },
     Area {
         key: "documents",
-        label: "Файлы договоров и вложения",
+        label: "Документы",
         count: "SELECT count(*) FROM contract_documents",
         requires: &[],
         clear: "DELETE FROM contract_documents",
@@ -103,8 +103,12 @@ const AREAS: &[Area] = &[
         key: "cards",
         label: "Закупки, договоры и история решений",
         count: "SELECT count(*) FROM cards WHERE revision=1",
-        requires: &["research", "documents"],
-        clear: "DELETE FROM agent_runs WHERE task IN (SELECT task FROM kanzo_links); DELETE FROM kanzo_links; DELETE FROM cards; DELETE FROM work_state WHERE item LIKE 'purchase:%'",
+        requires: &["research"],
+        clear: "DELETE FROM agent_runs WHERE task IN (SELECT task FROM kanzo_links); DELETE FROM kanzo_links;
+            UPDATE contract_documents SET profile=NULL,purchase=NULL,revision=revision+1 WHERE purchase IS NOT NULL;
+            UPDATE notes SET revision=revision+1 WHERE note IN (SELECT note FROM note_purchases);
+            DELETE FROM note_purchases; DELETE FROM purchase_boards; DELETE FROM purchase_identities; DELETE FROM cards;
+            DELETE FROM work_state WHERE item LIKE 'purchase:%'",
     },
     Area {
         key: "prices",
@@ -136,8 +140,8 @@ const AREAS: &[Area] = &[
     },
     Area {
         key: "rules",
-        label: "Настройки ленты и маршрутизация",
-        count: "SELECT json_array_length(rules) FROM feed",
+        label: "Настройки ленты и расчёта прибыли",
+        count: "SELECT count(*) FROM feed WHERE minutes!=15 OR target!=20 OR rules!='[]'",
         requires: &[],
         clear: "UPDATE feed SET minutes=15,target=20,rules='[]',revision=revision+1",
     },
@@ -199,13 +203,34 @@ pub fn offline(dir: &Path, request: Value) -> Result<()> {
     )?;
     let mut moved = vec![];
     let result = (|| {
-        for (key, folder) in [("projects", "kanzo"), ("files", "Agents")] {
+        for (key, folder) in [
+            ("projects", "kanzo"),
+            ("files", "Agents"),
+            ("documents", super::documents::FILE_DIRECTORY),
+        ] {
             let from = dir.join(folder);
             if keys.contains(key) && from.try_exists()? {
                 ensure!(!from.is_symlink(), "Проверьте путь {folder}");
                 let to = backup.join(folder);
                 fs::rename(&from, &to)?;
                 moved.push((from, to));
+            }
+        }
+        let documents = dir.join(super::documents::FILE_DIRECTORY);
+        if !keys.contains("documents") && documents.try_exists()? {
+            ensure!(!documents.is_symlink(), "Проверьте папку документов");
+            let copy = backup.join(super::documents::FILE_DIRECTORY);
+            fs::create_dir(&copy)?;
+            for entry in fs::read_dir(documents)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(super::documents::is_storage_key)
+                {
+                    fs::hard_link(entry.path(), copy.join(entry.file_name()))?;
+                }
             }
         }
         clear(&mut db.0, &keys)

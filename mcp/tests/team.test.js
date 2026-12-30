@@ -19,10 +19,10 @@ test('show active collaborators across board links and the current lot in a batc
   assert.deepEqual(view.researchCrew(lot,[done,{...batch,phase:'ready'}]),[done]);
 });
 
-test('note suggestions prefer explicit links and exclude personal and unrelated entries',()=>{
+test('note suggestions prefer explicit links and matching open notes',()=>{
   const word={text:'Бумагу можно забрать на складе'};
   const linked={profile:'one',id:'42',text:'Уточнить фасовку'};
-  const notes=[{...word,private:true},word,{...word,state:'done'},{...linked,private:true},
+  const notes=[word,{...word,state:'done'},
     {...word,profile:'two',id:'42'},linked,{text:'Поставка мебели'}];
   assert.deepEqual(view.matchingNotes(lot,notes),[linked,word]);
 });

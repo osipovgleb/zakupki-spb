@@ -3,6 +3,7 @@ mod chats;
 mod cleanup;
 mod documents;
 mod lookup;
+mod purchases;
 mod radar;
 mod registry;
 mod schedules;
@@ -93,8 +94,17 @@ trait Repository: Send {
     fn card_history(&self, k: CardKey) -> Result<Value>;
     fn save_card(&mut self, c: Card) -> Result<Value>;
     fn documents(&self, q: Documents) -> Result<Value>;
-    fn save_document(&mut self, meta: DocumentUpload, content: Vec<u8>) -> Result<Value>;
-    fn document(&self, key: CardKey, document: i64) -> Result<(String, Vec<u8>)>;
+    fn save_document(
+        &mut self,
+        meta: DocumentUpload,
+        file: documents::DocumentData,
+    ) -> Result<Value>;
+    fn document(
+        &self,
+        key: Option<CardKey>,
+        document: i64,
+    ) -> Result<(String, documents::DocumentData)>;
+    fn link_document(&mut self, change: common::DocumentLink) -> Result<Value>;
 }
 
 fn valid_key(s: &str) -> bool {
@@ -153,15 +163,27 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         };
     }
     match op {
-        "detail_cached" | "registry_next" | "registry_failure" | "registry_progress" => {
+        "detail_cached" | "registry_next" | "registry_failure" | "registry_progress"
+        | "registry_columns" => {
             return repo.registry(op, body);
         }
         "schedule" if runtime::DESKTOP || cfg!(test) => {
             return repo.schedules(decode!(schedules::Operation));
         }
         "cleanup_preview" if runtime::DESKTOP => return repo.inventory(),
-        "knowledge_get" | "knowledge_save" | "notes_search" | "notes_board" | "note_save"
-        | "note_delete" | "visit_summary" | "visit_read" => return repo.team(op, body),
+        "knowledge_get"
+        | "knowledge_save"
+        | "notes_search"
+        | "notes_board"
+        | "note_save"
+        | "note_move"
+        | "note_delete"
+        | "visit_summary"
+        | "visit_read"
+        | "purchase_groups"
+        | "purchase_board_add"
+        | "purchase_board_remove"
+        | "purchase_board_clear" => return repo.team(op, body),
         "work_board" | "work_move" => return repo.work(op, body),
         "chat" if runtime::DESKTOP || cfg!(test) => {
             let op = decode!(chats::Operation);
@@ -271,7 +293,10 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         }
         _ => {}
     }
-    if !matches!(op, "observe" | "history" | "profiles") {
+    if !matches!(
+        op,
+        "observe" | "history" | "profiles" | "documents" | "document_link"
+    ) {
         ensure!(
             body["profile"].as_str().is_some_and(valid_key),
             bad("Нужен ключ profile из латинских букв, цифр, точки, дефиса или подчёркивания")
@@ -339,10 +364,21 @@ fn handle(repo: &mut dyn Repository, op: &str, body: Value) -> Result<Value> {
         "documents" => {
             let q = decode!(Documents);
             ensure!(
-                q.id.as_deref().is_none_or(valid_key),
+                q.profile.as_deref().is_none_or(valid_key)
+                    && (q.id.is_none() || q.profile.is_some())
+                    && q.id.as_deref().is_none_or(valid_key),
                 bad("Неверный идентификатор закупки")
             );
             repo.documents(q)
+        }
+        "document_link" => {
+            let change = decode!(common::DocumentLink);
+            documents::scope(change.profile.as_deref(), change.id.as_deref())?;
+            ensure!(
+                change.document > 0 && (1..i64::MAX).contains(&change.revision),
+                bad("Проверьте документ и версию")
+            );
+            repo.link_document(change)
         }
         "card_history" => repo.card_history(decode!(CardKey)),
         "card_save" => {
@@ -411,12 +447,10 @@ async fn main() -> Result<()> {
         })?;
         return Ok(());
     }
-    let db: Db = Arc::new(Mutex::new(Box::new(sqlite::Sqlite::open(
-        runtime::data_dir()?
-            .join("zakupki.sqlite3")
-            .to_str()
-            .context("Путь к БД")?,
-    )?)));
+    let dir = runtime::data_dir()?;
+    let repo = sqlite::Sqlite::open(dir.join("zakupki.sqlite3").to_str().context("Путь к БД")?)?;
+    documents::discard_incomplete_uploads(&repo.0, &dir.join(documents::FILE_DIRECTORY))?;
+    let db: Db = Arc::new(Mutex::new(Box::new(repo)));
     let app = Router::new()
         .route("/v1/{op}", post(request))
         .merge(documents::router())

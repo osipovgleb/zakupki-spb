@@ -1,10 +1,12 @@
-// Personal notes are visible only to the editor. Agent queries never load their text.
+// Notes are available to agents and can be scoped by their purchase links.
 use super::{Fault, bad, required, sqlite::read_many, valid_key};
 use anyhow::{Result, ensure};
 use chrono::NaiveDateTime;
-use rusqlite::{Connection, params};
+use common::CardKey;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,9 +16,9 @@ struct Note {
     text: String,
     state: String,
     reminder: Option<String>,
-    private: bool,
     profile: Option<String>,
     id: Option<String>,
+    purchases: Option<Vec<CardKey>>,
 }
 
 fn save(db: &Connection, mut n: Note) -> Result<Value> {
@@ -31,34 +33,118 @@ fn save(db: &Connection, mut n: Note) -> Result<Value> {
             bad("Укажите дату и время по Москве")
         );
     }
-    match (&n.profile, &n.id) {
-        (Some(profile), Some(id)) => ensure!(
-            valid_key(profile)
-                && valid_key(id)
-                && db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM research WHERE profile=?1 AND purchase=?2)",
-                    params![profile, id],
-                    |r| r.get::<_, bool>(0)
-                )?,
-            Fault::Missing
-        ),
-        (None, None) => (),
-        _ => return Err(bad("Выберите исследование").into()),
+    let requested = match (n.purchases, n.profile, n.id) {
+        (Some(links), None, None) => links,
+        (None, Some(profile), Some(id)) => vec![CardKey { profile, id }],
+        (None, None, None) => vec![],
+        _ => return Err(bad("Проверьте список закупок заметки").into()),
+    };
+    ensure!(
+        requested.len() <= 100,
+        bad("К заметке можно привязать до 100 закупок")
+    );
+    let tx = db.unchecked_transaction()?;
+    let mut links = Vec::new();
+    let mut sources = HashSet::new();
+    for link in requested {
+        ensure!(
+            valid_key(&link.profile) && valid_key(&link.id),
+            bad("Проверьте ключ закупки")
+        );
+        let source = tx
+            .query_row(
+                "SELECT source_key FROM purchase_identities WHERE profile=?1 AND purchase=?2",
+                params![link.profile, link.id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or(Fault::Missing)?;
+        if sources.insert(source) {
+            links.push(link);
+        }
     }
-    let values = params![n.text, n.state, n.reminder, n.private, n.profile, n.id];
     let note = if let Some(key) = n.note {
         ensure!(n.revision < u32::MAX, Fault::Conflict);
-        let changed=db.execute("UPDATE notes SET text=?1,state=?2,reminder=?3,private=?4,profile=?5,purchase=?6,
-            revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE note=?7 AND revision=?8",
-            params![n.text,n.state,n.reminder,n.private,n.profile,n.id,key,n.revision])?;
+        let changed=tx.execute("UPDATE notes SET text=?1,state=?2,reminder=?3,
+            position=CASE WHEN state=?2 THEN position ELSE 0 END,
+            revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE note=?4 AND revision=?5",
+            params![n.text,n.state,n.reminder,key,n.revision])?;
         ensure!(changed == 1, Fault::Conflict);
+        tx.execute("DELETE FROM note_purchases WHERE note=?1", [key])?;
         key
     } else {
         ensure!(n.revision == 0, Fault::Conflict);
-        db.execute("INSERT INTO notes(revision,text,state,reminder,private,profile,purchase) VALUES(1,?1,?2,?3,?4,?5,?6)",values)?;
-        db.last_insert_rowid()
+        tx.execute(
+            "INSERT INTO notes(revision,text,state,reminder) VALUES(1,?1,?2,?3)",
+            params![n.text, n.state, n.reminder],
+        )?;
+        tx.last_insert_rowid()
     };
-    Ok(json!({"note":note,"revision":n.revision+1}))
+    for link in &links {
+        tx.execute(
+            "INSERT INTO note_purchases(note,profile,purchase) VALUES(?1,?2,?3)",
+            params![note, link.profile, link.id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(json!({"note":note,"revision":n.revision+1,"purchases":links}))
+}
+
+#[derive(Deserialize)]
+struct NoteRevision {
+    note: i64,
+    revision: u32,
+}
+
+#[derive(Deserialize)]
+struct NoteMove {
+    items: Vec<NoteRevision>,
+    state: String,
+    before: Option<i64>,
+}
+
+fn move_notes(db: &Connection, change: NoteMove) -> Result<Value> {
+    let moved: HashSet<_> = change.items.iter().map(|item| item.note).collect();
+    ensure!(
+        !moved.is_empty()
+            && moved.len() == change.items.len()
+            && matches!(change.state.as_str(), "inbox" | "later" | "done"),
+        bad("Выберите заметки и колонку")
+    );
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    let mut order = {
+        let mut stmt = tx.prepare(
+            "SELECT note FROM notes WHERE state=?1 ORDER BY position,updated_at DESC,note DESC",
+        )?;
+        stmt.query_map([&change.state], |row| row.get::<_, i64>(0))?
+            .filter(|id| !id.as_ref().is_ok_and(|id| moved.contains(id)))
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let index = match change.before {
+        Some(before) => order
+            .iter()
+            .position(|id| *id == before)
+            .ok_or(Fault::Conflict)?,
+        None => order.len(),
+    };
+    for item in &change.items {
+        let updated = tx.execute(
+            "UPDATE notes SET state=?1, reminder=CASE WHEN ?1='inbox' THEN NULL ELSE reminder END,
+             revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE note=?2 AND revision=?3 AND revision<4294967295",
+            params![change.state, item.note, item.revision],
+        )?;
+        ensure!(updated == 1, Fault::Conflict);
+    }
+    order.splice(index..index, change.items.iter().map(|item| item.note));
+    for (index, id) in order.into_iter().enumerate() {
+        tx.execute(
+            "UPDATE notes SET position=?1 WHERE note=?2 AND position!=?1",
+            params![i64::try_from(index)? + 1, id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(json!({"ok":true}))
 }
 
 fn fold(s: &str) -> String {
@@ -75,18 +161,24 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
         bad("Проверьте запрос и профиль заметки")
     );
     let query = fold(&q.query);
-    let mut stmt=db.prepare("SELECT json_object('note',note,'revision',revision,'text',text,'state',state,
-        'reminder',reminder,'private',json(iif(private,'true','false')),'profile',profile,'id',purchase,'updated_at',updated_at)
-        FROM notes WHERE (private=0 OR ?1) AND (?2 IS NULL OR profile IS NULL OR profile=?2)
-        AND (?3 IS NULL OR purchase IS NULL OR purchase=?3)
-        ORDER BY state='done',updated_at DESC,note DESC")?;
+    let mut stmt=db.prepare("SELECT json_object('note',n.note,'revision',n.revision,'text',n.text,'state',n.state,
+        'reminder',n.reminder,'updated_at',n.updated_at,
+        'purchases',json(CASE WHEN ?1 OR ?2 IS NULL THEN
+            (SELECT json_group_array(json_object('profile',l.profile,'id',l.purchase,'source_key',i.source_key))
+             FROM note_purchases l JOIN purchase_identities i USING(profile,purchase) WHERE l.note=n.note)
+            ELSE (SELECT json_group_array(json_object('profile',s.profile,'id',s.purchase))
+             FROM note_purchase_scope s WHERE s.note=n.note AND s.profile=?2 AND (?3 IS NULL OR s.purchase=?3)) END))
+        FROM notes n WHERE (?2 IS NULL
+            OR NOT EXISTS(SELECT 1 FROM note_purchases l WHERE l.note=n.note)
+            OR EXISTS(SELECT 1 FROM note_purchase_scope s WHERE s.note=n.note AND s.profile=?2 AND (?3 IS NULL OR s.purchase=?3)))
+        ORDER BY state='done',CASE WHEN ?1 THEN position END,updated_at DESC,note DESC")?;
     let mut rows = stmt.query(params![editor, q.profile, q.id])?;
     let mut offset = q.offset;
     let mut items = vec![];
     let mut next = None;
     let limit = if editor { 100 } else { 20 };
     while let Some(row) = rows.next()? {
-        let n: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        let mut n: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
         let text = fold(n["text"].as_str().unwrap_or_default());
         if !query.split_whitespace().all(|s| text.contains(s)) {
             continue;
@@ -99,14 +191,155 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
             next = Some(q.offset.saturating_add(limit as u32));
             break;
         }
+        // Older readers expect the single-link fields when there is one matching link.
+        if n["purchases"]
+            .as_array()
+            .is_some_and(|links| links.len() == 1)
+        {
+            n["profile"] = n["purchases"][0]["profile"].clone();
+            n["id"] = n["purchases"][0]["id"].clone();
+        }
         items.push(n);
     }
     Ok(json!({"items":items,"next_offset":next}))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeEdit {
+    knowledge: Option<i64>,
+    revision: u32,
+    code: Option<String>,
+    title: String,
+    description: String,
+}
+
+const KNOWLEDGE_FIELDS: &str = "json_object('knowledge',knowledge,'revision',revision,'code',code,
+    'title',title,'description',description)";
+
+fn list_knowledge(db: &Connection, query: common::KnowledgeQuery) -> Result<Value> {
+    let sql = format!(
+        "SELECT {KNOWLEDGE_FIELDS} FROM knowledge_entries WHERE (?1 IS NULL OR code=?1)
+        ORDER BY knowledge DESC LIMIT 31 OFFSET ?2"
+    );
+    let mut items = read_many(db, &sql, params![query.code, query.offset])?;
+    let next = (items.len() > 30).then(|| query.offset.saturating_add(30));
+    items.truncate(30);
+    Ok(json!({"items":items,"next_offset":next}))
+}
+
+fn latin_code(title: &str) -> String {
+    const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя";
+    const LATIN: [&str; 33] = [
+        "a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r",
+        "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya",
+    ];
+    let mut code = String::new();
+    let mut separator = false;
+    for c in title.to_lowercase().chars() {
+        let latin = if c.is_ascii_alphanumeric() {
+            code.extend(separator.then_some('-'));
+            code.push(c);
+            separator = false;
+            continue;
+        } else if let Some(index) = LETTERS.chars().position(|russian| russian == c) {
+            LATIN[index]
+        } else {
+            separator = !code.is_empty();
+            continue;
+        };
+        if !latin.is_empty() {
+            code.extend(separator.then_some('-'));
+            code.push_str(latin);
+            separator = false;
+        }
+    }
+    if code.is_empty() {
+        "znanie".into()
+    } else {
+        code.chars()
+            .take(60)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_owned()
+    }
+}
+
+fn save_knowledge(db: &Connection, edit: KnowledgeEdit) -> Result<Value> {
+    let title = edit.title.trim();
+    let description = edit.description.trim();
+    ensure!(
+        required(title, 120) && required(description, 8000),
+        bad("Введите название до 120 знаков и описание до 8000 знаков")
+    );
+    ensure!(edit.revision < u32::MAX, Fault::Conflict);
+    let manual = edit
+        .code
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let exists = |code: &str| {
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM knowledge_entries WHERE code=?1 AND (?2 IS NULL OR knowledge!=?2))",
+            params![code,edit.knowledge],|r|r.get::<_,bool>(0))
+    };
+    let code = if manual.is_empty() {
+        let base = latin_code(title);
+        let mut code = base.clone();
+        let mut suffix = 2;
+        while exists(&code)? {
+            code = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        code
+    } else {
+        ensure!(
+            manual.len() <= 80
+                && manual
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && manual
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            bad("Латинское название может содержать латинские буквы, цифры, дефис и подчёркивание")
+        );
+        ensure!(!exists(&manual)?, bad("Латинское название уже занято"));
+        manual
+    };
+    let id = if let Some(id) = edit.knowledge {
+        let rows = tx.execute(
+            "UPDATE knowledge_entries SET code=?1,title=?2,description=?3,revision=revision+1
+            WHERE knowledge=?4 AND revision=?5",
+            params![code, title, description, id, edit.revision],
+        )?;
+        ensure!(rows == 1, Fault::Conflict);
+        id
+    } else {
+        ensure!(edit.revision == 0, Fault::Conflict);
+        tx.execute(
+            "INSERT INTO knowledge_entries(code,title,description) VALUES(?1,?2,?3)",
+            params![code, title, description],
+        )?;
+        tx.last_insert_rowid()
+    };
+    tx.commit()?;
+    Ok(
+        json!({"knowledge":id,"revision":edit.revision+1,"code":code,"title":title,"description":description}),
+    )
+}
+
 pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
     match op {
+        "purchase_groups" => super::purchases::groups(db, v),
+        "purchase_board_add" | "purchase_board_remove" | "purchase_board_clear" => {
+            super::purchases::membership(db, op, v)
+        }
         "note_save" => save(db, serde_json::from_value(v).map_err(bad)?),
+        "note_move" => move_notes(db, serde_json::from_value(v).map_err(bad)?),
         "notes_search" | "notes_board" => list(db, v, op == "notes_board"),
         "note_delete" => {
             let changed = db.execute(
@@ -116,24 +349,8 @@ pub fn execute(db: &Connection, op: &str, v: Value) -> Result<Value> {
             ensure!(changed == 1, Fault::Conflict);
             Ok(json!({"ok":true}))
         }
-        "knowledge_get" | "knowledge_save" => {
-            if op == "knowledge_save" {
-                let interests = v["interests"]
-                    .as_str()
-                    .ok_or_else(|| bad("Укажите интересы"))?;
-                let rules = v["rules"].as_str().ok_or_else(|| bad("Укажите условия"))?;
-                ensure!(
-                    interests.chars().count() <= 8000 && rules.chars().count() <= 8000,
-                    bad("До 8000 знаков в каждом поле")
-                );
-                let changed=db.execute("UPDATE knowledge SET revision=revision+1,interests=?1,rules=?2 WHERE revision=?3",
-                    params![interests.trim(),rules.trim(),v["revision"].as_i64()])?;
-                ensure!(changed == 1, Fault::Conflict);
-            }
-            Ok(db.query_row("SELECT interests,rules,revision FROM knowledge",[],|r|Ok(json!({
-                "interests":r.get::<_,String>(0)?,"rules":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?
-            })))?)
-        }
+        "knowledge_get" => list_knowledge(db, serde_json::from_value(v).map_err(bad)?),
+        "knowledge_save" => save_knowledge(db, serde_json::from_value(v).map_err(bad)?),
         "visit_read" => {
             let cursor = v["cursor"]
                 .as_i64()

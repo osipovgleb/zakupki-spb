@@ -1,16 +1,19 @@
 //! Contract vault: metadata through MCP, binary files through the store service.
 use crate::{Gateway, STORE, authenticated, workspace};
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use axum::{
     Json, Router,
-    body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{StatusCode, header},
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use common::{CardKey, DOCUMENT_MAX_BYTES, DocumentUpload, Documents};
+use common::{DocumentUpload, Documents, LOCAL_DOCUMENT_MAX_BYTES};
+use std::time::Duration;
+
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 use serde_json::{Value, json};
 
 pub fn router(gateway: Gateway) -> Router {
@@ -28,7 +31,6 @@ pub fn router(gateway: Gateway) -> Router {
                 )
             }),
         )
-        .layer(DefaultBodyLimit::max(DOCUMENT_MAX_BYTES))
         .layer(middleware::from_fn(workspace::local))
         .with_state(gateway)
 }
@@ -53,57 +55,51 @@ fn json_error(error: anyhow::Error) -> Response {
 async fn upload(
     State(g): State<Gateway>,
     Query(meta): Query<DocumentUpload>,
-    body: Bytes,
+    headers: HeaderMap,
+    body: Body,
 ) -> Response {
-    let result = async {
-        ensure!(!body.is_empty(), "Выберите непустой файл");
-        // Explicitly confirm the profile and purchase before writing any bytes.
-        g.post(STORE, "profile_get", json!({"profile":meta.profile}))
-            .await?;
-        g.post(
-            STORE,
-            "card_history",
-            json!({"profile":meta.profile,"id":meta.id}),
+    let length = headers.get(header::CONTENT_LENGTH);
+    if length
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|size| size > LOCAL_DOCUMENT_MAX_BYTES)
+    {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error":"Размер документа не должен превышать 1 ГиБ"})),
         )
-        .await?;
-        let response = authenticated(g.client.post(format!("{STORE}/files")))?
+            .into_response();
+    }
+    let result = async {
+        let mut upstream = authenticated(g.client.post(format!("{STORE}/files")))?
             .query(&meta)
+            .timeout(TRANSFER_TIMEOUT)
             .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(body)
-            .send()
-            .await?;
+            .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        if let Some(length) = length {
+            upstream = upstream.header(header::CONTENT_LENGTH, length);
+        }
+        let response = upstream.send().await.context("Нет связи с хранилищем")?;
         let status = response.status();
-        let value: Value = response
-            .json()
+        let value = response
+            .json::<Value>()
             .await
-            .context("Хранилище не вернуло ответ")?;
-        ensure!(
-            status.is_success(),
-            "{}: {}",
-            status.as_u16(),
-            value["error"]
-                .as_str()
-                .unwrap_or("Не удалось сохранить документ")
-        );
-        Ok::<_, anyhow::Error>(value)
+            .unwrap_or_else(|_| json!({"error":"Не удалось сохранить документ"}));
+        Ok((status, Json(value)).into_response())
     }
     .await;
-    match result {
-        Ok(value) => (StatusCode::CREATED, Json(value)).into_response(),
-        Err(error) => json_error(error),
-    }
+    result.unwrap_or_else(json_error)
 }
 
 async fn download(
     State(g): State<Gateway>,
     Path(document): Path<i64>,
-    Query(key): Query<CardKey>,
+    Query(scope): Query<Documents>,
 ) -> Response {
-    serve_file(authenticated(
-        g.client
-            .get(format!("{STORE}/files/{document}"))
-            .query(&key),
-    ))
+    serve_file(
+        authenticated(g.client.get(format!("{STORE}/files/{document}")))
+            .map(|request| request.query(&scope).timeout(TRANSFER_TIMEOUT)),
+    )
     .await
 }
 
@@ -124,13 +120,13 @@ async fn serve_file(request: anyhow::Result<reqwest::RequestBuilder>) -> Respons
             header::CONTENT_DISPOSITION,
             header::CONTENT_LENGTH,
             header::X_CONTENT_TYPE_OPTIONS,
+            header::CACHE_CONTROL,
         ] {
             if let Some(value) = response.headers().get(&name) {
                 builder = builder.header(name, value);
             }
         }
-        let bytes = response.bytes().await?;
-        Ok::<_, anyhow::Error>(builder.body(Body::from(bytes))?)
+        Ok::<_, anyhow::Error>(builder.body(Body::from_stream(response.bytes_stream()))?)
     }
     .await;
     result.unwrap_or_else(json_error)

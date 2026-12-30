@@ -3,15 +3,14 @@
 #list-tools .pick span{position:static;transform:none;padding-left:12px}
 #list-tools .pick select:is(#list-sort,#list-group){padding-left:8px;min-width:0}
 @media(max-width:1350px){#list-tools .pick span{display:none}#list-tools .pick select:is(#list-sort,#list-group){padding-left:12px}}
-#purchase-bar,#task-tools,#purchase-views,#purchase-dialog .p-head {display:flex;align-items:center;gap:6px}
-#purchase-bar {padding:5px 22px 13px;overflow:auto;flex-shrink:0}
-#purchase-bar span {height:16px;border-left:1px solid var(--border);margin:0 5px}
-#purchase-bar button,#purchase-bar a,#task-tools a,#task-tools button,#purchase-dialog button {
+#task-tools,#purchase-dialog .p-head{display:flex;align-items:center;gap:6px}
+#task-tools a,#task-tools button,#purchase-dialog button{
   font:inherit;font-size:13px;font-weight:500;color:var(--text);padding:7px 11px;border-radius:8px;border:0;
   background:var(--field);white-space:nowrap;text-decoration:none;cursor:pointer;line-height:1.25
 }
-#purchase-bar button:hover,#purchase-bar a:hover,#task-tools button:hover {background:var(--active)}
-#purchase-bar .chosen,#task-tools button,#purchase-dialog .do {background:var(--accent);color:var(--accent-text)}
+#task-tools button,#purchase-dialog .do{background:var(--accent);color:var(--accent-text)}
+#task-tools button:hover {background:var(--active)}
+#panel [data-prop="human"],main .human-mark{display:none}
 #task-tools button:hover,#purchase-dialog .do:hover {opacity:.8}
 #purchase-dialog {width:min(490px,94vw);box-sizing:border-box;background:var(--panel);color:var(--text);box-shadow:var(--shadow);border:1px solid var(--border);border-radius:18px;padding:22px;max-height:90vh;overflow:auto}
 #purchase-dialog::backdrop {background:#0f172a55}
@@ -24,7 +23,6 @@
 #purchase-dialog button:disabled{opacity:.45;cursor:default}
 #purchase-dialog summary{cursor:pointer}
 #task-tools{flex-wrap:wrap}
-@media(max-width:670px){#purchase-bar{padding:5px 10px 10px}}
 /* This board is not reachable by LAN guests and cannot install itself or self-update. */
 #network,#install,#update,#update-shared {display:none!important}
 #task-tools button:hover{background:var(--accent)}

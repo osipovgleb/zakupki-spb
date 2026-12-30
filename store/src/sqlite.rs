@@ -1,6 +1,6 @@
 //! SQLite-specific SQL lives here and in migrations/, never in MCP or registry.
 use super::{Fault, Repository, Snapshot, radar};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use common::*;
 use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ impl Sqlite {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=9).contains(&version),
+            (0..=14).contains(&version),
             "Unsupported database version {version}"
         );
         if version == 0 {
@@ -81,6 +81,32 @@ impl Sqlite {
         if version < 9 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("../migrations/009.sql"))?;
+            tx.commit()?;
+        }
+        if version < 10 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/010.sql"))?;
+            super::purchases::backfill(&tx)?;
+            tx.commit()?;
+        }
+        if version < 11 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/011.sql"))?;
+            tx.commit()?;
+        }
+        if version < 12 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/012.sql"))?;
+            tx.commit()?;
+        }
+        if version < 13 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/013.sql"))?;
+            tx.commit()?;
+        }
+        if version < 14 {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("../migrations/014.sql"))?;
             tx.commit()?;
         }
         // Workers live in the parent desktop process, never across application restarts.
@@ -311,7 +337,9 @@ impl Repository for Sqlite {
         let id = self
             .0
             .query_row(
-                "SELECT task FROM kanzo_links WHERE profile=?1 AND purchase=?2 AND project=?3",
+                "SELECT l.task FROM purchase_identities i JOIN purchase_identities sibling USING(source_key)
+                 JOIN kanzo_links l ON l.profile=sibling.profile AND l.purchase=sibling.purchase
+                 WHERE i.profile=?1 AND i.purchase=?2 AND l.project=?3 ORDER BY l.task LIMIT 1",
                 params![k.profile, k.id, project],
                 |r| r.get::<_, i64>(0),
             )
@@ -327,7 +355,7 @@ impl Repository for Sqlite {
         )?;
         let documents = if let Some(card) = &card {
             self.documents(Documents {
-                profile: card["profile"].as_str().unwrap_or_default().into(),
+                profile: card["profile"].as_str().map(str::to_owned),
                 id: card["id"].as_str().map(str::to_owned),
                 offset: 0,
             })?
@@ -480,55 +508,120 @@ impl Repository for Sqlite {
                 serde_json::to_string(&c)?
             ],
         )?;
+        super::purchases::record(&tx, &c.profile, &c.id, &c.url)?;
         tx.commit()?;
         Ok(json!(c))
     }
 
     fn documents(&self, q: Documents) -> Result<Value> {
-        self.exists(&q.profile)?;
-        if let Some(id) = &q.id {
-            self.card_history(CardKey {
-                profile: q.profile.clone(),
-                id: id.clone(),
-            })?;
+        if let Some(profile) = &q.profile {
+            self.exists(profile)?;
         }
+        check_document_link(&self.0, q.profile.as_deref(), q.id.as_deref())?;
         let rows = read_many(&self.0,
             "SELECT json_object('document',d.document,'profile',d.profile,'id',d.purchase,
-                'filename',d.filename,'kind',d.kind,'size_bytes',length(d.content),
-                'recorded_at',d.recorded_at,'task',l.task,
+                'filename',d.filename,'kind',d.kind,'size_bytes',d.size_bytes,
+                'revision',d.revision,'recorded_at',d.recorded_at,'task',l.task,
                 'title',(SELECT json_extract(c.body,'$.title') FROM cards c
                     WHERE c.profile=d.profile AND c.purchase=d.purchase ORDER BY c.revision DESC LIMIT 1))
              FROM contract_documents d
-             LEFT JOIN kanzo_links l ON l.profile=d.profile AND l.purchase=d.purchase AND l.project='zakupki'
-             WHERE d.profile=?1 AND (?2 IS NULL OR d.purchase=?2)
+             LEFT JOIN purchase_identities i ON i.profile=d.profile AND i.purchase=d.purchase
+             LEFT JOIN purchase_primary l USING(source_key)
+             WHERE (?1 IS NULL OR d.profile=?1) AND (?2 IS NULL OR d.purchase=?2)
              ORDER BY d.document DESC LIMIT 101 OFFSET ?3",
             params![q.profile, q.id, q.offset])?;
         Ok(page(rows, q.offset))
     }
 
-    fn save_document(&mut self, meta: DocumentUpload, content: Vec<u8>) -> Result<Value> {
+    fn save_document(
+        &mut self,
+        meta: DocumentUpload,
+        file: super::documents::DocumentData,
+    ) -> Result<Value> {
+        let size = i64::try_from(file.size())?;
+        let (content, storage_key) = match file {
+            super::documents::DocumentData::Inline(bytes) => (Some(bytes), None),
+            super::documents::DocumentData::Disk { key, .. } => (None, Some(key)),
+        };
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM cards WHERE profile=?1 AND purchase=?2)",
-            params![meta.profile, meta.id],
-            |row| row.get(0),
-        )?;
-        ensure!(exists, Fault::Missing);
-        tx.execute("INSERT INTO contract_documents(profile,purchase,filename,kind,content) VALUES(?1,?2,?3,?4,?5)",
-            params![meta.profile, meta.id, meta.filename, json!(meta.kind).as_str(), content])?;
+        check_document_link(&tx, meta.profile.as_deref(), meta.id.as_deref())?;
+        tx.execute("INSERT INTO contract_documents(profile,purchase,filename,kind,content,storage_key,size_bytes)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![meta.profile, meta.id, meta.filename, json!(meta.kind).as_str(),content,storage_key,size])?;
         let document = tx.last_insert_rowid();
         tx.commit()?;
         Ok(
-            json!({"document":document,"profile":meta.profile,"id":meta.id,"filename":meta.filename,"kind":meta.kind}),
+            json!({"document":document,"profile":meta.profile,"id":meta.id,"filename":meta.filename,
+            "kind":meta.kind,"revision":1,"size_bytes":size}),
         )
     }
 
-    fn document(&self, key: CardKey, document: i64) -> Result<(String, Vec<u8>)> {
-        self.0.query_row(
-            "SELECT filename,content FROM contract_documents WHERE document=?1 AND profile=?2 AND purchase=?3",
-            params![document,key.profile,key.id], |row| Ok((row.get(0)?,row.get(1)?)))
-            .optional()?.ok_or_else(|| Fault::MissingDocument.into())
+    fn document(
+        &self,
+        key: Option<CardKey>,
+        document: i64,
+    ) -> Result<(String, super::documents::DocumentData)> {
+        let row = self
+            .0
+            .query_row(
+                "SELECT filename,content,storage_key,size_bytes FROM contract_documents
+             WHERE document=?1 AND (?2 IS NULL OR (profile=?2 AND purchase=?3))",
+                params![
+                    document,
+                    key.as_ref().map(|k| &k.profile),
+                    key.as_ref().map(|k| &k.id)
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or(Fault::MissingDocument)?;
+        let (filename, content, storage_key, size) = row;
+        let file = if let Some(key) = storage_key {
+            super::documents::DocumentData::Disk {
+                key,
+                size: u64::try_from(size)?,
+            }
+        } else {
+            super::documents::DocumentData::Inline(content.context("Нет содержимого документа")?)
+        };
+        Ok((filename, file))
     }
+
+    fn link_document(&mut self, change: common::DocumentLink) -> Result<Value> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_document_link(&tx, change.profile.as_deref(), change.id.as_deref())?;
+        let n = tx.execute(
+            "UPDATE contract_documents SET profile=?1,purchase=?2,revision=revision+1
+            WHERE document=?3 AND revision=?4",
+            params![change.profile, change.id, change.document, change.revision],
+        )?;
+        ensure!(n == 1, Fault::Conflict);
+        tx.commit()?;
+        Ok(
+            json!({"document":change.document,"revision":change.revision+1,"profile":change.profile,"id":change.id}),
+        )
+    }
+}
+
+fn check_document_link(db: &Connection, profile: Option<&str>, id: Option<&str>) -> Result<()> {
+    if let (Some(profile), Some(id)) = (profile, id) {
+        let exists = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cards WHERE profile=?1 AND purchase=?2)",
+            params![profile, id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        ensure!(exists, Fault::Missing);
+    }
+    Ok(())
 }

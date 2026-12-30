@@ -89,56 +89,6 @@ async fn fetch_all(g: &Gateway) -> Result<()> {
     }
 }
 
-fn destinations(item: &Value, rules: &Value) -> HashSet<String> {
-    let text = ["title", "customer", "risks"]
-        .map(|k| item[k].as_str().unwrap_or(""))
-        .join(" ")
-        .to_lowercase()
-        .replace('ё', "е");
-    rules
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|rule| {
-            let term = rule["term"]
-                .as_str()?
-                .trim()
-                .to_lowercase()
-                .replace('ё', "е");
-            if term.is_empty() || !text.contains(&term) {
-                return None;
-            }
-            Some(rule["project"].as_str()?.to_owned())
-        })
-        .collect()
-}
-
-pub async fn route(g: &Gateway, mut item: Value) -> Result<Value> {
-    let settings = g.post(STORE, "feed_status", json!({})).await?;
-    let key = json!({"profile":item["profile"],"id":item["id"]});
-    let mut errors = vec![];
-    for project in destinations(&item, &settings["rules"]) {
-        if item["links"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|l| l["project"] == project))
-        {
-            continue;
-        }
-        match g.publish_in(key.clone(), &project).await {
-            Ok(link) => {
-                if let Some(links) = item["links"].as_array_mut() {
-                    links.push(json!({"project":project,"task":link["task"]}))
-                }
-            }
-            Err(e) => errors.push(format!("{project} · {e}")),
-        }
-    }
-    if !errors.is_empty() {
-        item["routing_warnings"] = json!(errors);
-    }
-    Ok(item)
-}
-
 async fn save_from_feed(g: &Gateway, v: Value, enqueue: bool) -> Result<Value> {
     let profile = v["profile"].as_str().context("Выберите поставщика")?;
     let id = v["id"].as_str().context("Нет номера закупки")?;
@@ -173,8 +123,7 @@ async fn save_from_feed(g: &Gateway, v: Value, enqueue: bool) -> Result<Value> {
     }
     let primary = g.publish(key.clone()).await;
     let mut saved = if enqueue {
-        let record = g.post(STORE, "research_enqueue", item).await?;
-        route(g, record).await?
+        g.post(STORE, "research_enqueue", item).await?
     } else {
         key
     };
@@ -204,7 +153,7 @@ pub async fn command(g: &Gateway, op: &str, v: Value) -> Result<Value> {
         "feed_configure" | "research_get" | "research_board" => g.post(STORE, op, v).await,
         "feed_save" | "research_enqueue" => save_from_feed(g, v, op == "research_enqueue").await,
         // Manual moves between journal phases are independent of Kanzo task status.
-        "research_update" => route(g, g.post(STORE, op, v).await?).await,
+        "research_update" => g.post(STORE, op, v).await,
         _ => research_command(g, op, v).await,
     }
 }
@@ -213,7 +162,7 @@ pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> 
     match op {
         "research_get" => g.post(STORE, op, v).await,
         "research_update" => {
-            let mut item = route(g, g.post(STORE, op, v).await?).await?;
+            let mut item = g.post(STORE, op, v).await?;
             if let Err(error) = sync_agent_work(g, &item).await {
                 // The journal revision is already committed. Never retry the write.
                 item["kanzo_warning"] = json!(format!(
@@ -235,7 +184,7 @@ pub async fn research_command(g: &Gateway, op: &str, v: Value) -> Result<Value> 
 }
 
 // An agent may research a batch without a chat attached to each purchase.
-// Only its journal writes advance the primary task. Leave other projects alone.
+// Its journal writes advance the same task on every board.
 async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
     let Some(task) = item["links"]
         .as_array()
@@ -253,7 +202,7 @@ async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
     } else {
         "doing"
     };
-    if card["human"] == true || card["status"] == status || card["project"] != "zakupki" {
+    if card["status"] == status || card["project"] != "zakupki" {
         return Ok(());
     }
     // A newer reply, manual stage move or completed calculation takes precedence.
@@ -269,21 +218,4 @@ async fn sync_agent_work(g: &Gateway, item: &Value) -> Result<()> {
             .await?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn routing_uses_public_title_buyer_and_identified_risks_once() {
-        let rules = json!([{"term":"Ручк","project":"pens"},{"term":"РУЧКИ","project":"pens"},{"term":"штраф","project":"risks"},{"term":"нева","project":"region"},{"term":"секрет","project":"no"}]);
-        let result = destinations(
-            &json!({"title":"Ручки","customer":"Нева","risks":"Штрафы","note":"секрет"}),
-            &rules,
-        );
-        assert_eq!(
-            result,
-            HashSet::from(["pens".into(), "risks".into(), "region".into()])
-        );
-    }
 }

@@ -17,7 +17,7 @@ async function main() {
   }
   assets.set('/workspace/mascotkit.js', {type:'text/javascript',
     body:require('node:zlib').gunzipSync(fs.readFileSync(path.resolve(__dirname,'../src/mascotkit.js.gz')))});
-  for (const file of ['work.js','portraits.js','team.js','registry.js','catalog.js','discovery.js','agents.js','registry.css','catalog.css','agents.css','team.css','mascots.css']) {
+  for (const file of ['work.js','portraits.js','team.js','registry.js','feed-table.js','catalog.js','agents.js','registry.css','catalog.css','agents.css','team.css','mascots.css']) {
     const suffix=file.split('.')[1];
     const asset=assets.get('/workspace/ui.' + suffix);
     const addition=fs.readFileSync(path.resolve(__dirname, '../src/' + file));
@@ -40,12 +40,13 @@ async function main() {
       response.end(JSON.stringify(value));
     };
     if(url.pathname==='/workspace/work_board')return json({links:[],moves:[]});
-    if(url.pathname==='/workspace/research_board')return json({items:[]});
+    if(['/workspace/research_board','/workspace/purchase_groups'].includes(url.pathname))return json({items:[]});
     if(['/workspace/notes_board','/workspace/notes_search'].includes(url.pathname))return json({items:[],next_offset:null});
-    if(url.pathname==='/workspace/knowledge_get')return json({interests:'',rules:'',revision:0});
+    if(url.pathname==='/workspace/knowledge_get')return json({items:[],next_offset:null});
     if(url.pathname==='/workspace/visit_summary')return json({cursor:0,items:[]});
+    if(url.pathname==='/workspace/registry_columns')return json({fields:[],rows:{}});
     if(url.pathname==='/workspace/registry_progress')return json({});
-    if(url.pathname==='/workspace/feed_read'||url.pathname==='/workspace/feed_status')return json({minutes:0,revision:0,target:20,rules:[],data:{rows:[],total:0,pages:0}});
+    if(url.pathname==='/workspace/feed_read'||url.pathname==='/workspace/feed_status')return json({minutes:0,revision:0,target:20,data:{rows:[],total:0,pages:0}});
     if (request.method === 'POST' && url.pathname === '/workspace/workspace_search') {
       const page={items:[],next_offset:null};
       return json({purchases:page,contracts:page,suppliers:page,prices:page});

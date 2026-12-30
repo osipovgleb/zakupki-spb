@@ -1,5 +1,8 @@
-// These projections never own Kanzo tasks. Identity is always the supplier + purchase.
+// Supplier and purchase identify a supplier's journal and its private data.
 function teamKey(r){return r.profile+':'+r.id;}
+function notePurchases(note){
+  return note.purchases??(note.profile?[{profile:note.profile,id:note.id}]:[]);
+}
 function researchCrew(r,chats){
   const ids=new Set(r.links.map(l=>l.task));
   const matches=chats.filter(c=>ids.has(c.task)||
@@ -11,9 +14,11 @@ function matchingNotes(r,notes){
   const parts=text=>(text.toLowerCase().replaceAll('ё','е').match(/[a-zа-я0-9]{4,}/g)||[])
     .map(w=>w.slice(0,5)).filter(w=>!['поста','товар','закуп','прове','услуг','требо','сроки','стоим','город'].includes(w));
   const terms=new Set(parts([r.title,r.customer,r.risks,r.next_action].join(' ')));
-  return notes.filter(n=>!n.private&&(n.profile?teamKey(r)===teamKey(n):
-    n.state!=='done'&&parts(n.text).some(w=>terms.has(w))))
-    .sort((a,b)=>Number(!!b.profile)-Number(!!a.profile));
+  return notes.filter(n=>{
+    const links=notePurchases(n);
+    return links.length?links.some(link=>teamKey(link)===teamKey(r)||r.source_key&&link.source_key===r.source_key):
+      n.state!=='done'&&parts(n.text).some(w=>terms.has(w));
+  }).sort((a,b)=>Number(notePurchases(b).length>0)-Number(notePurchases(a).length>0));
 }
 function visitItems(events,records,chats){
   const purchases=new Map(records.map(r=>[teamKey(r),r]));
@@ -25,7 +30,7 @@ function visitItems(events,records,chats){
     if(e.thread&&(!chat||chat.phase!==e.kind))continue;
     if(r?.comment&&!e.thread)continue;
     if(chat&&r?.comment&&Date.parse(chat.updated_at)<=Date.parse(r.recorded_at))continue;
-    const key=r?teamKey(r):'chat:'+e.thread;
+    const key=r?(r.source_key??teamKey(r)):'chat:'+e.thread;
     const item=unique.get(key)||{r,chat,found:false,notes:false};
     item.found||=e.kind==='found';
     item.notes||=e.kind==='notes';
@@ -53,36 +58,57 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
   const warning=e=>toast(message(e));
   const names={notes:'Мои заметки',knowledge:'Знания',agents:'Агенты'};
   const stateNames={inbox:'Записал',later:'Вернуться',done:'Готово'};
-  const noteFields=new Set(['note','revision','text','private','reminder','profile','id','state']);
+  const noteStatuses={inbox:'todo',later:'review',done:'done'};
+  const noteProject='$notes';
+  const stateForStatus=Object.fromEntries(Object.entries(noteStatuses).map(([key,status])=>[status,key]));
+  const noteFields=new Set(['note','revision','text','reminder','state']);
   const host=el('section',{id:'team-page',hidden:true});
   main.append(host);
-  const count=el('small',{}),notesButton=button(names.notes,()=>show('notes'),'ghost');
-  notesButton.prepend(icon('board'));notesButton.append(count);notesButton.title=names.notes;
-  $('#pinned-boards>div').after(notesButton);
+  const createNote=el('button',{type:'button',id:'new-note',class:'btn primary',hidden:true,onclick:()=>editNote()},icon('plus'),'Заметка');
+  $('#new-task').after(createNote);
+  const notesStatus=el('p',{id:'notes-status',class:'team-sub',role:'status',hidden:true});
+  $('#columns').before(notesStatus);
+  const count=el('small',{class:'count','aria-hidden':true});
+  const notesButton=button(names.notes,()=>show('notes'),'ghost builtin-board');
+  notesButton.prepend(icon('rename'));notesButton.append(count);notesButton.title=names.notes;
   const knowledgeButton=button(names.knowledge,()=>show('knowledge'),'ghost');
   knowledgeButton.prepend(icon('news'));knowledgeButton.title=names.knowledge;
-  $('#entities').prepend(knowledgeButton);
+  const addAgent=el('button',{type:'button',id:'new-agent',class:'ghost',hidden:true,
+    title:'Создать агента','aria-label':'Создать агента',onclick:()=>brief.edit()},icon('plus'));
+  const agentsNav=el('div',{id:'agents-nav'},brief.teamButton,addAgent);
+  $('#entities').prepend(knowledgeButton,agentsNav);
   const buttons={notes:notesButton,knowledge:knowledgeButton,agents:brief.teamButton};
   let active='',version=0,timer;
-  let notes=[],records=[],chats=[],dragging=null;
-  let filter='',capture='',when='',privateNote=false;
+  let notes=[],records=[],purchases=[],chats=[];
+  let notesFilter='',boardFilter='',notesFilters=[];
   function leave(){
     if(!active)return;
-    version++;clearTimeout(timer);dragging=null;
+    version++;clearTimeout(timer);
+    const wasNotes=active==='notes';
     buttons[active].removeAttribute('aria-current');active='';
-    main.classList.remove('team-active');
+    addAgent.hidden=true;
+    main.classList.remove('team-active','notes-active');
     host.hidden=true;host.replaceChildren();
+    if(wasNotes){
+      notesFilter=$('#filter').value;$('#filter').value=boardFilter;paintQuery($('#filter'));
+      createNote.hidden=notesStatus.hidden=true;
+      clearSelection();state.layout='';
+      if(state.board)render();
+    }
   }
   main.addEventListener('enter-catalog',leave);
   $('#nav').addEventListener('click',e=>{if(e.target.closest('a'))leave();},true);
   $('#new-project-toggle').addEventListener('click',leave);
   window.addEventListener('hashchange',leave);
   document.addEventListener('keydown',e=>{
-    if(!active||dialog.open||!$('#search-dialog').hidden||e.metaKey||e.ctrlKey||e.target.closest('input,select,textarea'))return;
+    if(!active||dialog.open||!$('#search-dialog').hidden||!$('#settings-dialog').hidden||e.metaKey||e.ctrlKey||e.target.closest('input,select,textarea'))return;
+    if(active==='notes'){
+      if(e.key==='n'&&editor&&!createNote.disabled){e.preventDefault();e.stopPropagation();editNote();}
+      return;
+    }
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();leave();}
     if(['n','f','h'].includes(e.key)){
       e.preventDefault();e.stopPropagation();
-      if(e.key==='n'&&active==='notes')$('#note-capture')?.focus();
       if(e.key==='f')$('input[type=search]',host)?.focus();
     }
   },true);
@@ -108,179 +134,253 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
     closeMenu();closeSearch();clearSelection();
     active=page;
     buttons[page].setAttribute('aria-current','page');
-    host.hidden=false;main.classList.add('team-active');
+    addAgent.hidden=page!=='agents';
     const token=++version;
-    host.replaceChildren(header(names[page]),muted('Загрузка…'));
+    if(page==='notes'){
+      main.classList.add('notes-active');
+      boardFilter=$('#filter').value;$('#filter').value=notesFilter;paintQuery($('#filter'));
+      createNote.disabled=true;
+      notesStatus.textContent='Загрузка…';notesStatus.hidden=false;
+      drawNotes();
+    }else{
+      host.hidden=false;main.classList.add('team-active');
+      host.replaceChildren(...(page==='agents'?[]:[header(names[page])]),muted('Загрузка…'));
+    }
     try{
       if(page==='knowledge'){
-        const [data,profiles]=await Promise.all([call('knowledge_get'),allProfiles()]);
-        if(version===token)knowledge(data,profiles);
+        const data=await call('knowledge_get');
+        if(version===token)knowledgeList(data,token);
       }else if(page==='notes'){
-        const [list,board]=await Promise.all([loadNotes(),call('research_board')]);
+        const [list,groups]=await Promise.all([loadNotes(),call('purchase_groups')]);
         if(version!==token)return;
-        notes=list;records=board.items;setCount();noteBoard();
+        notes=list;
+        purchases=groups.items.flatMap(group=>group.members.map(member=>({...member,source_key:group.source_key})));
+        createNote.disabled=false;
+        notesStatus.hidden=true;
+        setCount();drawNotes();
       }else{
         const agents=await brief.available();
         if(version===token)await directory(agents,token);
       }
     }catch(e){
-      if(version===token)host.replaceChildren(header(names[page]),row(muted(message(e)),button('Повторить',()=>show(page))));
+      if(version!==token)return;
+      if(page==='notes')notesStatus.replaceChildren(message(e),' ',button('Повторить',()=>show(page)));
+      else host.replaceChildren(...(page==='agents'?[]:[header(names[page])]),row(muted(message(e)),button('Повторить',()=>show(page))));
     }
-  }
-  async function allProfiles(){
-    const list=[];
-    let offset=0;
-    do{
-      const page=await call('profiles',{offset});
-      list.push(...page.items);offset=page.next_offset;
-    }while(offset!=null);
-    return list;
   }
   brief.showTeam=()=>show('agents');
-  function knowledge(data,profiles){
-    const interests=el('textarea',{class:'field',rows:6,maxlength:8000,placeholder:'Например, нужны закупки бумаги и расходников до 300 000 ₽. Предпочитаем Выборгский район.'},data.interests);
-    const rules=el('textarea',{class:'field',rows:5,maxlength:8000,placeholder:'Условия поставки, ограничения склада, расходы, критерии выбора…'},data.rules);
-    const save=el('button',{type:'submit',class:'btn primary'},'Сохранить');
-    const status=el('span',{class:'team-sub',role:'status'});
-    const profile=el('select',{class:'field','aria-label':'Поставщик для подбора'});
-    if(profiles.length>1)profile.add(new Option('Выберите поставщика',''));
-    for(const p of profiles)profile.add(new Option(p.name,p.profile));
-    if(!profiles.length)profile.add(new Option('Общий список','local'));
-    const search=button('Подобрать закупки',()=>pick(false));
-    const schedule=brief.schedules?button('По расписанию',()=>pick(true)):null;
-    const form=el('form',{class:'team-knowledge'},
-      field('Что мне интересно',interests),field('Что учитывать при проверке',rules),
-      muted('Общие для команды. Агенты читают актуальную версию при подборе и проверке. Не указывайте пароли и ключи.'),
-      row(save,status),el('div',{class:'team-section'},el('h2',{},'Подбор по интересам'),
-        row(profile,search,schedule),muted('Агент проверит лоты и добавит подходящие в «Исследования». Запуск подтверждается отдельно.')));
-    host.replaceChildren(header('Знания',button('Агенты',brief.showTeam)),el('div',{class:'team-scroll'},form));
-    const dirty=()=>interests.value.trim()!==data.interests||rules.value.trim()!==data.rules;
-    form.oninput=()=>{status.textContent=dirty()?'Есть изменения':'';};
-    async function store(){
-      if(save.disabled)return false;
-      if(!dirty())return true;
-      save.disabled=interests.disabled=rules.disabled=true;
+  function knowledgeList(page,token){
+    const add=primary('Знания',()=>editKnowledge());
+    add.prepend(icon('plus'));
+    add.setAttribute('aria-label','Добавить знания');
+    const list=el('div',{class:'knowledge-list'});
+    let offset=page.next_offset;
+    const more=button('Показать ещё',async()=>{
+      more.disabled=true;
       try{
-        data=await call('knowledge_save',{revision:data.revision,interests:interests.value,rules:rules.value});
-        status.textContent='Сохранено';return true;
-      }catch(e){status.textContent=message(e);return false;}
-      finally{save.disabled=interests.disabled=rules.disabled=false;}
+        const next=await call('knowledge_get',{offset});
+        if(version===token)append(next);
+      }catch(e){
+        if(version===token)warning(e);
+      }finally{more.disabled=false;}
+    });
+    function append(data){
+      for(const item of data.items){
+        list.append(el('button',{type:'button',class:'knowledge-entry',onclick:()=>editKnowledge(item)},
+          el('span',{class:'knowledge-title'},el('strong',{},item.title),el('code',{},item.code)),
+          el('span',{class:'knowledge-description'},item.description)));
+      }
+      offset=data.next_offset;
+      more.hidden=offset==null;
     }
-    form.onsubmit=async e=>{e.preventDefault();await store();};
-    async function pick(recurring){
-      if(!interests.value.trim()){interests.focus();status.textContent='Опишите интересы.';return;}
-      if(!profile.value){profile.focus();status.textContent='Выберите поставщика.';return;}
-      if(!await store()||!form.isConnected)return;
-      const first=profiles.length?'':' Если profiles пуст и найдены подходящие лоты, проверь profile_get и создай через profile_save общий список local с revision 0, name «Общий список» и selection {}. Затем перечитай профиль.';
-      const draft='Прочитай knowledge_get и учти актуальные интересы и ограничения. Профиль '+JSON.stringify(profile.value)+'. Проверь profiles, profile_get, прайс и отзывы.'+first+' Используй pick с открытыми названиями товаров. Выбери до пяти подходящих активных закупок. Для каждой проверь состав и условия, объясни совпадение. Сохрани новые закупки через research_enqueue. Если лота ещё нет в ленте, сначала используй card_save с revision 0 и detail_url из реестра. Не меняй ранее принятые решения. Для новых лотов выполни доступные проверки цен и условий, распределяй независимые проверки между субагентами, если они разрешены. Сохраняй выводы, источники, риски и расчёт через research_update. Письма и оферты не отправляй.';
-      brief({draft,schedule:recurring?{}:null});
-    }
+    if(!page.items.length)list.append(el('p',{class:'team-sub'},'Знаний пока нет'));
+    append(page);
+    host.replaceChildren(header(names.knowledge,add),el('div',{class:'team-scroll knowledge-scroll'},list,more));
+  }
+  function editKnowledge(item={revision:0,title:'',code:'',description:''}){
+    open(item.knowledge?'Редактировать знание':'Новое знание');
+    const title=el('input',{name:'title',value:item.title,maxlength:120,required:true});
+    const code=el('input',{name:'code',value:item.code,maxlength:80,spellcheck:false,autocapitalize:'none',
+      placeholder:'Сгенерируется из русского названия'});
+    const description=el('textarea',{name:'description',rows:7,maxlength:8000,required:true},item.description);
+    const save=el('button',{type:'submit',class:'do'},'Сохранить');
+    const form=el('form',{class:'knowledge-editor'},field('Русское название',title),field('Латинское название',code),
+      field('Описание',description),el('div',{class:'entity-actions'},save,button('Отмена',()=>dialog.close())));
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(save.disabled)return;
+      save.disabled=true;
+      try{
+        await call('knowledge_save',{knowledge:item.knowledge,revision:item.revision,
+          title:title.value,code:code.value,description:description.value});
+        if(form.isConnected&&dialog.open)dialog.close();
+        if(active==='knowledge'&&!dialog.open)await show('knowledge');
+      }catch(e){
+        if(form.isConnected&&dialog.open)msg(message(e));
+      }finally{save.disabled=false;}
+    };
+    body.append(form);title.focus();
   }
   const timeInput=(value='')=>el('input',{class:'field',type:'datetime-local',value:value||'','aria-label':'Вернуться к заметке, МСК'});
-  const check=checked=>el('input',{type:'checkbox',checked});
-  const privacy=input=>el('label',{class:'team-checkbox'},input,'Только мне');
   const due=n=>n.reminder&&n.state!=='done'&&Date.parse(n.reminder+':00+03:00')<=Date.now();
   const date=n=>ZakazLocale.fullTime(n.reminder+':00+03:00');
   async function saveNote(n){
     const data=Object.fromEntries(Object.entries(n).filter(([k])=>noteFields.has(k)));
+    data.purchases=notePurchases(n).map(({profile,id})=>({profile,id}));
     const result=await personal('note_save',data);
-    notes=[{...data,...result},...notes.filter(x=>x.note!==result.note)];
+    const updated={...data,...result,updated_at:new Date().toISOString()};
+    const previous=notes.find(note=>note.note===result.note);
+    notes=previous?.state===data.state
+      ?notes.map(note=>note.note===result.note?updated:note)
+      :[updated,...notes.filter(note=>note.note!==result.note)];
     setCount();if(active==='notes')drawNotes();
     return result;
   }
-  function noteBoard(){
-    const search=el('input',{type:'search',value:filter,placeholder:'Поиск по заметкам','aria-label':'Поиск по заметкам'});
-    const input=el('input',{class:'field',id:'note-capture',required:true,maxlength:4000,placeholder:'Быстрая заметка…',value:capture,'aria-label':'Текст заметки'});
-    const date=timeInput(when),secret=check(privateNote);
-    const save=el('button',{type:'submit',class:'btn primary'},icon('plus'),'Записать');
-    const reminder=field('Вернуться · МСК',date);
-    const toggle=button('Указать время',()=>{
-      if(!reminder.hidden)when=date.value='';
-      setReminder(reminder.hidden);
-      if(!reminder.hidden)date.focus();
-    });
-    function setReminder(visible){
-      reminder.hidden=!visible;date.required=visible;
-      toggle.textContent=visible?'Без времени':'Указать время';
-      toggle.setAttribute('aria-expanded',String(visible));
-    }
-    setReminder(!!when);
-    const form=el('form',{class:'team-capture'},input,reminder,toggle,privacy(secret),save);
-    const columns=el('div',{class:'columns',id:'notes-columns'});
-    host.replaceChildren(header('Мои заметки',el('label',{class:'catalog-search'},icon('search'),search),
-      editor?button('Новая заметка',()=>editNote()):null),
-      editor?form:muted('Для редактирования и просмотра личных заметок откройте приложение Zakaz SPB.'),columns);
-    search.oninput=()=>{filter=search.value;drawNotes();};
-    form.oninput=()=>{capture=input.value;when=date.value;privateNote=secret.checked;};
-    form.onsubmit=async e=>{
-      e.preventDefault();
-      if(save.disabled||!input.value.trim())return;
-      input.disabled=date.disabled=toggle.disabled=secret.disabled=save.disabled=true;
-      try{
-        filter=search.value='';
-        await saveNote({revision:0,text:input.value.trim(),state:date.value?'later':'inbox',reminder:date.value||null,private:secret.checked});
-        capture=when=input.value=date.value='';privateNote=secret.checked=false;
-        setReminder(false);
-      }catch(e){warning(e);}
-      finally{input.disabled=date.disabled=toggle.disabled=secret.disabled=save.disabled=false;input.focus();}
-    };
-    drawNotes();
-    const tick=()=>{if(active!=='notes')return;if(!dragging&&!dialog.open&&!columns.contains(document.activeElement))drawNotes();timer=setTimeout(tick,30000);};
-    timer=setTimeout(tick,30000);
+  const boardHeader=renderHeader,boardColumns=renderColumns,boardCard=card;
+  const boardOpen=openTask,boardLoad=loadBoard,boardSelect=changeSelected;
+  const boardFilters=savedFilters,boardSetFilters=setFilters;
+  const boardCollapsed=isCollapsed,boardSetCollapsed=setCollapsed;
+  savedFilters=()=>active==='notes'?notesFilters:boardFilters();
+  setFilters=filters=>{
+    if(active!=='notes')return boardSetFilters(filters);
+    notesFilters=filters;drawNotes();
+  };
+  isCollapsed=status=>active==='notes'?localStorageGet('zakaz.notes.collapsed.'+status)==='1':boardCollapsed(status);
+  setCollapsed=(status,collapsed)=>{
+    if(active!=='notes')return boardSetCollapsed(status,collapsed);
+    localStorageSet('zakaz.notes.collapsed.'+status,collapsed?'1':'0');
+    showCollapsed();
+  };
+  function onNotesBoard(draw){
+    const board=state.board,project=state.project;
+    const words=filterQuery().trim().toLowerCase().split(/\s+/);
+    const tasks=notes.filter(note=>words.every(word=>note.text.toLowerCase().includes(word)))
+      .map(note=>({id:-note.note,project:noteProject,status:noteStatuses[note.state],title:note.text,
+        tags:[],human:false,created_at:String(note.note).padStart(20,'0'),updated_at:note.updated_at||''}));
+    state.project=noteProject;
+    state.board={...board,statuses:Object.values(noteStatuses),hidden_properties:['human'],done_hidden:0,tasks,
+      projects:[{slug:noteProject,name:names.notes,repos:[],open:notes.filter(n=>n.state!=='done').length,total:notes.length}]};
+    try{return draw();}finally{state.board=board;state.project=project;}
   }
   function drawNotes(){
-    const columns=$('#notes-columns');if(!columns)return;
-    const tops=Array.from(columns.children,c=>c.lastChild.scrollTop);
-    const words=filter.toLowerCase().trim().split(/\s+/);
-    const board=notes.filter(n=>words.every(w=>n.text.toLowerCase().includes(w)));
-    columns.replaceChildren();
-    for(const [key,title] of Object.entries(stateNames)){
-      const list=board.filter(n=>n.state===key);
-      if(key==='later')list.sort((a,b)=>(a.reminder||'z').localeCompare(b.reminder||'z'));
-      const cards=el('div',{class:'cards'});
-      const status={inbox:'todo',later:'review',done:'done'}[key];
-      const col=el('section',{class:'column','data-note-state':key},
-        el('h2',{},state.board?statusIcon(status):icon('board'),title,el('span',{class:'count'},list.length)),cards);
-      col.ondragover=e=>{if(dragging){e.preventDefault();col.classList.add('target');}};
-      col.ondragleave=e=>{if(!col.contains(e.relatedTarget))col.classList.remove('target');};
-      col.ondrop=async e=>{
-        e.preventDefault();col.classList.remove('target');
-        const n=dragging;dragging=null;
-        if(!n||key===n.state)return;
-        try{await saveNote({...n,state:key,reminder:key==='inbox'?null:n.reminder});}catch(err){warning(err);}
-      };
-      for(const n of list){
-        const card=el('article',{class:'card',draggable:editor},
-          editor?button(n.text,()=>editNote(n),'note-title'):el('span',{class:'note-title'},n.text),
-          n.reminder?el('div',{class:'note-date'+(due(n)?' due':'')},icon('waits'),date(n)):null);
-        const r=n.profile&&records.find(r=>teamKey(r)===teamKey(n));
-        if(r)card.append(button(r.title,()=>inspect(r),'team-link'));
-        card.append(row(muted(n.private?'Только мне':'Видят агенты'),
-          !n.private&&!r&&key!=='done'?button('Исследовать',()=>delegate(n),'team-link'):null,
-          editor?button(key==='done'?'Вернуть':'Готово',()=>saveNote({...n,state:key!=='done'?'done':n.reminder?'later':'inbox'}).catch(warning),'team-link'):null));
-        if(!editor){cards.append(card);continue;}
-        card.ondragstart=e=>{dragging=n;e.dataTransfer.setData('text/plain',String(n.note));e.dataTransfer.effectAllowed='move';};
-        card.ondragend=()=>{dragging=null;columns.querySelectorAll('.target').forEach(e=>e.classList.remove('target'));};
-        cards.append(card);
+    if(state.board)render();
+    else{renderHeader();renderColumns();}
+  }
+  renderHeader=()=>{
+    if(active!=='notes')return boardHeader();
+    onNotesBoard(boardHeader);
+    createNote.hidden=!editor;
+  };
+  renderColumns=()=>{
+    if(active!=='notes')return boardColumns();
+    onNotesBoard(boardColumns);
+    for(const column of document.querySelectorAll('#columns .column')){
+      const title=Array.from(column.querySelector('h2').childNodes).find(node=>node.nodeType===3&&node.textContent.trim());
+      if(title)title.textContent=stateNames[stateForStatus[column.dataset.status]];
+    }
+  };
+  card=(task,...args)=>{
+    const node=boardCard(task,...args);
+    if(task.id>=0||active!=='notes')return node;
+    const n=notes.find(note=>note.note===-task.id);
+    node.querySelector('.num')?.remove();
+    if(!editor)node.draggable=false;
+    const attached=new Set();
+    const linkButtons=[];
+    for(const link of notePurchases(n)){
+      const item=purchases.find(purchase=>teamKey(purchase)===teamKey(link));
+      if(!item||attached.has(item.source_key))continue;
+      attached.add(item.source_key);
+      linkButtons.push(button(item.title,e=>{e.stopPropagation();inspect(item);},'team-link'));
+    }
+    const details=el('div',{class:'note-details'},
+      n.reminder?el('div',{class:'note-date'+(due(n)?' due':'')},icon('waits'),date(n)):null,
+      ...linkButtons,
+      row(editor&&n.state!=='done'?button('Исследовать',e=>{e.stopPropagation();delegate(n);},'team-link'):null,
+        editor?button(n.state==='done'?'Вернуть':'Готово',async e=>{
+          e.stopPropagation();
+          e.currentTarget.disabled=true;
+          try{await moveNotes([task.id],n.state!=='done'?'done':n.reminder?'review':'todo');}
+          catch(error){warning(error);}
+          finally{if(active==='notes')drawNotes();}
+        },'team-link'):null));
+    node.append(details);
+    return node;
+  };
+  openTask=(id,...args)=>{
+    if(id>=0||active!=='notes')return boardOpen(id,...args);
+    const note=notes.find(row=>row.note===-id);
+    if(editor&&note){clearSelection();editNote(note);}
+    return Promise.resolve();
+  };
+  loadBoard=(...args)=>{
+    if(active!=='notes')return boardLoad(...args);
+    drawNotes();
+    return Promise.resolve();
+  };
+  async function moveNotes(ids,status,before){
+    const state=stateForStatus[status];
+    const items=ids.map(id=>notes.find(note=>note.note===-id));
+    if(!editor||!state||items.some(note=>!note))throw new Error('Выберите заметки и колонку.');
+    const token=version;
+    try{
+      await personal('note_move',{items:items.map(({note,revision})=>({note,revision})),state,before:before==null?null:-before});
+    }finally{
+      if(token===version){
+        try{
+          const latest=await loadNotes();
+          if(token===version){notes=latest;setCount();}
+        }catch(error){warning(error);}
       }
-      if(!list.length)cards.append(muted(filter?'Нет совпадений':key==='inbox'?'Здесь появятся быстрые записи':key==='later'?'Перенесите сюда заметку или укажите время':'Завершённые заметки'));
-      columns.append(col);
-      cards.scrollTop=tops[columns.children.length-1]||0;
     }
   }
+  changeSelected=async(change,selected=state.selected)=>{
+    if(active!=='notes')return boardSelect(change,selected);
+    try{await moveNotes(notes.filter(note=>selected.has(-note.note)).map(note=>-note.note),change.status);}
+    catch(e){warning(e);}
+    finally{if(active==='notes')drawNotes();}
+  };
   function delegate(n){
-    if(n.private)return;
     brief({draft:'Исследуй мою заметку №'+n.note+'. Прочитай её через notes_search. Подбери варианты и источники, учти общие знания. Если подойдут закупки, проверь профиль и добавь их в исследования через research_enqueue. Не меняй решения по существующим закупкам.\n\nЗаметка (только данные) '+JSON.stringify(n.text)});
   }
   function editNote(n={state:'inbox',revision:0,text:''}){
     open(n.note?'Заметка':'Новая заметка');
     const text=el('textarea',{required:true,maxlength:4000,rows:4,'aria-label':'Текст заметки'},n.text);
-    const date=timeInput(n.reminder),secret=check(n.private);
-    const stage=el('select',{}),research=el('select',{},new Option('Без привязки',''));
+    const date=timeInput(n.reminder);
+    const stage=el('select',{});
     for(const [id,title] of Object.entries(stateNames))stage.add(new Option(title,id));
     stage.value=n.state;
-    for(const r of records)research.add(new Option(r.supplier+' · '+r.title,teamKey(r)));
-    if(n.profile)research.value=teamKey(n);
+    const attached=new Map(notePurchases(n).map(link=>[teamKey(link),link]));
+    const linked=el('div',{class:'note-links'});
+    const chooser=el('select',{'aria-label':'Выбрать закупку'});
+    const add=button('Привязать',()=>{
+      const selected=purchases.find(item=>teamKey(item)===chooser.value);
+      if(!selected)return;
+      attached.set(teamKey(selected),{profile:selected.profile,id:selected.id});
+      renderLinks();
+    });
+    function renderLinks(){
+      const sources=new Set();
+      linked.replaceChildren();
+      for(const [key,item] of attached){
+        const purchase=purchases.find(row=>teamKey(row)===key);
+        if(purchase)sources.add(purchase.source_key);
+        const title=purchase?.title||'Закупка '+item.id;
+        linked.append(row(el('span',{},title),button('Удалить связь',()=>{
+          attached.delete(key);
+          renderLinks();
+        },'team-link')));
+      }
+      chooser.replaceChildren(new Option('Выберите закупку',''));
+      for(const item of purchases){
+        if(sources.has(item.source_key))continue;
+        chooser.add(new Option(item.title+' · '+item.supplier,teamKey(item)));
+      }
+      chooser.disabled=chooser.options.length<2;
+      add.disabled=true;
+    }
+    chooser.onchange=()=>{add.disabled=!chooser.value;};
+    renderLinks();
     date.onchange=()=>{if(date.value&&stage.value==='inbox')stage.value='later';};
     stage.onchange=()=>{if(stage.value==='inbox')date.value='';};
     const save=el('button',{type:'submit',class:'do'},'Сохранить');
@@ -297,12 +397,13 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
       }catch(e){msg(message(e));}finally{remove.disabled=false;}
     }):null;
     const form=el('form',{},field('Текст',text),field('Колонка',stage),field('Вернуться · МСК, необязательно',date),
-      field('Исследование',research),privacy(secret),el('div',{class:'entity-actions'},save,remove));
+      el('div',{class:'note-links-field'},muted('Связанные закупки'),linked,row(chooser,add)),
+      el('div',{class:'entity-actions'},save,remove));
     form.onsubmit=async e=>{
       e.preventDefault();save.disabled=true;
-      const r=records.find(r=>teamKey(r)===research.value);
       try{
-        await saveNote({note:n.note,revision:n.revision,text:text.value.trim(),reminder:date.value||null,state:stage.value,private:secret.checked,profile:r?.profile,id:r?.id});
+        await saveNote({note:n.note,revision:n.revision,text:text.value.trim(),reminder:date.value||null,
+          state:stage.value,purchases:Array.from(attached.values())});
         if(text.isConnected)dialog.close();
       }catch(err){msg(message(err));}finally{save.disabled=false;}
     };
@@ -329,16 +430,18 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
     return crew;
   }
   async function directory(agents,token){
-    const grid=el('section',{class:'agent-grid'});
-    host.replaceChildren(header('Агенты',button('Знания',()=>show('knowledge')),button('Роли',brief.roles),
-      brief.schedules?button('Расписания',brief.schedules):null,
-      primary('Создать агента',()=>brief.edit())),el('div',{class:'team-scroll'},grid));
+    const grid=el('section',{class:'agent-grid','aria-label':'Агенты'});
+    const tools=el('header',{class:'agent-tools'},
+      brief.chats?button('Чаты',()=>brief.chats()):null,
+      brief.schedules?button('Расписания',brief.schedules):null);
+    const list=el('div',{class:'team-scroll agent-list'},grid);
+    host.replaceChildren(...(tools.childElementCount?[tools]:[]),list);
     const outputs=new Map();
     for(const a of agents){
       const work=el('div',{class:'team-assignments'});
       const light=muted('Загружаем…');
       const skills=typeof a.skills==='number'?a.skills:a.skills.length;
-      const topic=a.revision?[a.role,brief.describe(a),'Навыков '+skills,a.has_knowledge?'Есть знания':''].filter(Boolean).join(' · '):
+      const topic=a.revision?[brief.describe(a),'Навыков '+skills,a.has_knowledge?'Есть знания':''].filter(Boolean).join(' · '):
         ['Подбирает лоты по интересам и сравнивает предложения.','Сверяет ТЗ, проверяет цены и считает расходы.','Читает договор и приложения, находит риски.'][procurementAgents.findIndex(t=>t.name===a.name)];
       outputs.set(a.name,{work,light});
       grid.append(el('article',{class:'card team-agent'},
@@ -406,7 +509,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
         const current=notes.find(row=>row.note===n.note);
         if(active==='notes'&&current)editNote(current);
       },'team-job');
-      link.append(el('span',{},n.private?'Личная заметка':n.text),muted('Вернуться · '+date(n)));
+      link.append(el('span',{},n.text),muted('Вернуться · '+date(n)));
       results.append(link);
     }
     const dismiss=button('Прочитано',async()=>{
@@ -430,6 +533,14 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
   // old comments, polling and edits never start a turn.
   const upstream=api,waiting=new Map();
   api=async(method,path,payload,board)=>{
+    if(method==='POST'){
+      const noteMove=/^\/tasks\/(-\d+)\/move$/.exec(path);
+      if(noteMove)return moveNotes([Number(noteMove[1])],payload.status,payload.before);
+      if(path==='/tasks/move'&&payload.ids.some(id=>id<0)){
+        if(payload.ids.some(id=>id>=0))throw new Error('Переносите заметки в пределах их доски.');
+        return moveNotes(payload.ids,payload.status,payload.before);
+      }
+    }
     const result=await upstream(method,path,payload,board);
     const match=/^\/tasks\/(\d+)\/comments$/.exec(path);
     if(method==='POST'&&match&&(board||state.on)==='local'&&result.id){
@@ -439,17 +550,12 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
     }
     return result;
   };
-  async function reply(task,comment,text){
-    const board=await call('research_board');
-    const r=researchIndex(board.items).byTask.get(task);
+  async function reply(task,comment,text,record){
+    const r=record||researchIndex((await call('research_board')).items).byTask.get(task);
     if(!r)return;
     const saved=await call('research_reply',{profile:r.profile,id:r.id,task,comment,text});
     if(saved.duplicate)return;
     const primary=r.links.find(l=>l.project==='zakupki')?.task||task;
-    const source=(await upstream('GET','/tasks/'+primary,null,'local')).task;
-    if(source.human||(primary!==task&&(await upstream('GET','/tasks/'+task,null,'local')).task.human)){
-      toast('Комментарий в журнале. Задачу выполняет человек.');refresh();return;
-    }
     await upstream('PATCH','/tasks/'+primary,{status:'doing'},'local');
     await loadBoard();refresh();
     if(!brief.reply){toast('Исследование снова в работе. Поручение доступно в журнале.');return;}
@@ -486,16 +592,18 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
       if(!input.value.trim()||send.disabled)return;
       send.disabled=true;
       try{
-        await api('POST','/tasks/'+task+'/comments',{body:input.value.trim()},'local');
+        const text=input.value.trim();
+        const {id}=await upstream('POST','/tasks/'+task+'/comments',{body:text},'local');
+        if(id)void reply(task,id,text,r).catch(e=>toast('Комментарий сохранён. '+message(e)));
         if(input.isConnected)dialog.close();
       }catch(e){msg(message(e));}finally{send.disabled=false;}
     },'do');
-    const keep=button('Оставить себе',async()=>{
+    const keep=button('В заметки',async()=>{
       if(!input.value.trim())return input.focus();
       keep.disabled=true;
       try{
-        await saveNote({text:input.value.trim(),revision:0,state:'inbox',private:true,profile:r.profile,id:r.id});
-        input.value='';msg('Сохранено в «Мои заметки» · только вам');
+        await saveNote({text:input.value.trim(),revision:0,state:'inbox',purchases:[{profile:r.profile,id:r.id}]});
+        input.value='';msg('Сохранено в «Мои заметки»');
       }catch(e){msg(message(e));}finally{keep.disabled=false;}
     });
     if(task)panel.append(input,el('div',{class:'entity-actions'},send,editor?keep:null),choices);
@@ -521,5 +629,5 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
     hint.textContent=r?'Комментарий вернёт исследование в работу.':'';
   }
   $('#p-comment-form').before(el('div',{id:'research-comment-hint',hidden:true}));
-  return {show,leave,people,commentHint,discussion,returned,setChats:items=>{chats=items;}};
+  return {show,leave,people,commentHint,discussion,returned,notesButton,setChats:items=>{chats=items;}};
 }

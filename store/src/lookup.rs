@@ -1,5 +1,7 @@
 //! Local cross-profile search. The metadata projection never loads attachment bytes.
 //! SQLite's built-in lower() folds ASCII only, so match Cyrillic in Rust.
+use std::collections::HashSet;
+
 use anyhow::Result;
 use common::{SearchKind, WorkspaceSearch};
 use rusqlite::{Connection, params};
@@ -16,13 +18,14 @@ const PRICES: &str = "
     WHERE ?1 IS NULL OR i.profile=?1 ORDER BY i.profile,i.sku";
 const CURRENT: &str = "
     FROM cards c JOIN profiles p USING(profile)
-    LEFT JOIN kanzo_links l ON l.profile=c.profile AND l.purchase=c.purchase AND l.project='zakupki'";
+    JOIN purchase_identities i ON i.profile=c.profile AND i.purchase=c.purchase
+    LEFT JOIN purchase_primary l ON l.source_key=i.source_key";
 const LATEST: &str = "
     WHERE (?1 IS NULL OR c.profile=?1) AND c.revision=(
         SELECT max(n.revision) FROM cards n
         WHERE n.profile=c.profile AND n.purchase=c.purchase)";
 const FIELDS: &str = "
-    'profile',c.profile,'supplier',json_extract(p.body,'$.name'),'id',c.purchase,'task',l.task,
+    'profile',c.profile,'supplier',json_extract(p.body,'$.name'),'id',c.purchase,'task',l.task,'source_key',i.source_key,
     'title',json_extract(c.body,'$.title'),'url',json_extract(c.body,'$.url'),'stage',c.stage,
     'decision',json_extract(c.body,'$.decision'),'decision_url',json_extract(c.body,'$.decision_url'),
     'summary',json_extract(c.body,'$.result.summary'),'evidence_url',json_extract(c.body,'$.result.evidence_url')";
@@ -31,12 +34,19 @@ fn folded(text: &str) -> String {
     text.to_lowercase().replace('ё', "е")
 }
 
-fn group(db: &Connection, sql: &str, q: &WorkspaceSearch, words: &[String]) -> Result<Value> {
+fn group(
+    db: &Connection,
+    sql: &str,
+    q: &WorkspaceSearch,
+    words: &[String],
+    unique: bool,
+) -> Result<Value> {
     let mut stmt = db.prepare(sql)?;
     let mut rows = stmt.query(params![q.profile])?;
     let mut skip = q.offset;
     let mut items = Vec::new();
     let mut next = None;
+    let mut seen = HashSet::new();
     while let Some(row) = rows.next()? {
         let mut item: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
         let stage = match item["stage"].as_str() {
@@ -70,6 +80,12 @@ fn group(db: &Connection, sql: &str, q: &WorkspaceSearch, words: &[String]) -> R
                 continue;
             }
         }
+        if unique
+            && let Some(source) = item["source_key"].as_str()
+            && !seen.insert(source.to_owned())
+        {
+            continue;
+        }
         if skip > 0 {
             skip -= 1;
             continue;
@@ -93,17 +109,28 @@ pub fn search(db: &Connection, q: &WorkspaceSearch) -> Result<Value> {
     use SearchKind::*;
     let words: Vec<_> = q.query.split_whitespace().map(folded).collect();
     let purchases = format!(
-        "SELECT json_object({FIELDS}) {CURRENT} {LATEST}
+        "SELECT json_object({FIELDS},'linked_tasks',json((SELECT json_group_array(k.task)
+          FROM purchase_identities sibling JOIN kanzo_links k ON k.profile=sibling.profile AND k.purchase=sibling.purchase
+          WHERE sibling.source_key=i.source_key)), 'supplier_count', (SELECT count(DISTINCT sibling.profile)
+          FROM purchase_identities sibling WHERE sibling.source_key=i.source_key))
+        {CURRENT} {LATEST}
         ORDER BY c.recorded_at DESC,c.profile,c.purchase"
     );
     // A contract may already have a result or be in progress before the first attachment.
     let contracts = format!(
-        "SELECT json_object({FIELDS},'document',d.document,'kind',d.kind,
-        'filename',d.filename,'date',coalesce(d.recorded_at,c.recorded_at))
+        "SELECT body FROM (
+        SELECT json_object({FIELDS},'document',d.document,'kind',d.kind,
+        'filename',d.filename,'size_bytes',d.size_bytes,'revision',d.revision,
+        'date',coalesce(d.recorded_at,c.recorded_at)) AS body,
+        coalesce(d.recorded_at,c.recorded_at) AS stamp,d.document AS position
         {CURRENT} LEFT JOIN contract_documents d ON d.profile=c.profile AND d.purchase=c.purchase
         {LATEST} AND (d.document IS NOT NULL OR c.stage IN ('won','executing','completed')
             OR json_extract(c.body,'$.result.summary') IS NOT NULL)
-        ORDER BY coalesce(d.recorded_at,c.recorded_at) DESC,d.document DESC,c.profile,c.purchase"
+        UNION ALL
+        SELECT json_object('document',document,'kind',kind,'filename',filename,'size_bytes',size_bytes,
+                           'revision',revision,'date',recorded_at),recorded_at,document
+        FROM contract_documents WHERE profile IS NULL AND ?1 IS NULL
+        ) ORDER BY stamp DESC,position DESC"
     );
     let mut out = json!({});
     for (kind, key, sql) in [
@@ -113,7 +140,7 @@ pub fn search(db: &Connection, q: &WorkspaceSearch) -> Result<Value> {
         (Prices, "prices", PRICES),
     ] {
         if q.kind == All || q.kind == kind {
-            out[key] = group(db, sql, q, &words)?;
+            out[key] = group(db, sql, q, &words, kind == Purchases && q.unique_purchases)?;
         }
     }
     Ok(out)

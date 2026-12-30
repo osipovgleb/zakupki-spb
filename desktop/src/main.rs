@@ -107,6 +107,8 @@ fn launch() -> Result<()> {
             let origin = home.origin();
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
                 .title("Закупки Петербурга")
+                // Kanzo and the board sidebar handle drags in the WebView.
+                .disable_drag_drop_handler()
                 .inner_size(1290., 820.)
                 .min_inner_size(830., 560.)
                 .center()

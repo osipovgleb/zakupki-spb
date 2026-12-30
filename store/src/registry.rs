@@ -4,6 +4,7 @@ use super::{Fault, Snapshot, bad, sqlite::read_many, valid_key};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 pub(super) fn observe(db: &Connection, event: &Snapshot) -> Result<()> {
     let id = &event.id;
@@ -139,8 +140,93 @@ fn cached(db: &Connection, id: &str) -> Result<Value> {
     Ok(result)
 }
 
+// Empty selection discovers labels. Otherwise return just the selected values
+// for the whole feed, so sorting can happen before the UI paginates.
+fn columns(db: &Connection, data: Value) -> Result<Value> {
+    let keys: BTreeSet<String> = serde_json::from_value(data["columns"].clone()).map_err(bad)?;
+    let discover = keys.is_empty();
+    let sections = discover || keys.iter().any(|k| k.starts_with("field:"));
+    let mut fields = BTreeSet::new();
+    let mut rows = json!({});
+    let mut stmt = db.prepare(
+        "SELECT s.purchase,s.body,json_extract(f.value,'$.offer_count')
+         FROM feed CROSS JOIN json_each(feed.payload,'$.rows') f
+         JOIN snapshots s ON s.seq=(
+            SELECT seq FROM snapshots WHERE purchase=json_extract(f.value,'$.id')
+              AND kind=?1 ORDER BY seq DESC LIMIT 1
+         )",
+    )?;
+    for kind in ["detail", "offers"] {
+        if kind == "offers" && !keys.contains("lowest_on_page")
+            || kind == "detail" && keys.len() == 1 && keys.contains("lowest_on_page")
+        {
+            continue;
+        }
+        let mut snapshots = stmt.query([kind])?;
+        while let Some(row) = snapshots.next()? {
+            let id = row.get::<_, String>(0)?;
+            let card: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            if kind == "offers" {
+                // The count in the feed can advance before the new bids arrive.
+                if let Some(count) = row.get::<_, Option<i64>>(2)?
+                    && count > 0
+                    && card["offers_on_page"] == count
+                {
+                    rows[&id]["lowest_on_page"] = card["lowest_on_page"].clone();
+                }
+                continue;
+            }
+            if sections {
+                for section in card["sections"].as_array().into_iter().flatten() {
+                    let title = section["title"].as_str().unwrap_or_default();
+                    for field in section["fields"].as_array().into_iter().flatten() {
+                        let Some(label) = field["label"].as_str() else {
+                            continue;
+                        };
+                        let key = format!("field:{title}\n{label}");
+                        if discover {
+                            fields.insert(key);
+                        } else if keys.contains(&key) {
+                            rows[&id][key] = field["value"].clone();
+                        }
+                    }
+                }
+            }
+            for key in &keys {
+                let k = key.as_str();
+                let value = match k {
+                    "delivery_place" | "delivery_period" | "description" | "contract_deadline" => {
+                        card[k].clone()
+                    }
+                    "item_count" | "file_count" => {
+                        let list = if k == "item_count" { "items" } else { "files" };
+                        json!(card[list].as_array().map(Vec::len))
+                    }
+                    "items" | "files" | "okpd2" | "ktru" | "kkn" | "mnn" => {
+                        let list = if k == "files" { "files" } else { "items" };
+                        let attr = if k == list { "name" } else { k };
+                        let mut seen = BTreeSet::new();
+                        let values = card[list]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|item| item[attr].as_str())
+                            .filter(|v| !v.is_empty() && seen.insert(*v))
+                            .collect::<Vec<_>>();
+                        json!(values.join(" · "))
+                    }
+                    _ => continue,
+                };
+                rows[&id][key] = value;
+            }
+        }
+    }
+    Ok(json!({"fields":fields,"rows":rows}))
+}
+
 pub(super) fn command(db: &Connection, op: &str, data: Value) -> Result<Value> {
     match op {
+        "registry_columns" => columns(db, data),
         "detail_cached" => cached(db, data["id"].as_str().unwrap_or_default()),
         "registry_next" => {
             let row = db
@@ -165,7 +251,10 @@ pub(super) fn command(db: &Connection, op: &str, data: Value) -> Result<Value> {
                 FROM registry_jobs WHERE active=1 AND (kind!='offers' OR offer_count>0)
                 AND purchase IN (SELECT json_extract(value,'$.id') FROM feed,json_each(feed.payload,'$.rows'))
                 GROUP BY kind",[])?;
-            let mut progress = json!({});
+            let version = db.query_row("SELECT coalesce(max(seq),0) FROM snapshots", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            let mut progress = json!({"version":version});
             for row in rows {
                 let kind = row["kind"].as_str().unwrap().to_owned();
                 progress[kind] = row;
@@ -195,6 +284,61 @@ mod tests {
     }
     fn read(db: &mut Sqlite) -> Value {
         handle(db, "detail_cached", json!({"id":"97"})).unwrap()
+    }
+
+    #[test]
+    fn feed_columns_use_latest_active_snapshots_and_requested_fields_only() {
+        let mut db = Sqlite::open(":memory:").unwrap();
+        handle(
+            &mut db,
+            "feed_replace",
+            json!({"rows":[{"id":"97","offer_count":1},{"id":"98","offer_count":2}],"total":2}),
+        )
+        .unwrap();
+        record(
+            &mut db,
+            "detail",
+            json!({"id":"96","delivery_place":"outside"}),
+            1,
+        );
+        record(
+            &mut db,
+            "detail",
+            json!({"id":"97","delivery_place":"old"}),
+            2,
+        );
+        record(
+            &mut db,
+            "detail",
+            json!({"id":"97","delivery_place":"new","files":[],
+            "items":[{"name":"a","okpd2":"11"},{"name":"b","okpd2":"11"}],
+            "sections":[{"title":"Заказчик","fields":[{"label":"Адрес","value":"А"}]},
+                        {"title":"Поставка","fields":[{"label":"Адрес","value":"Б"}]}]}),
+            3,
+        );
+        record(
+            &mut db,
+            "offers",
+            json!({"id":"97","offers_on_page":1,"lowest_on_page":"9.00"}),
+            4,
+        );
+        record(
+            &mut db,
+            "offers",
+            json!({"id":"98","offers_on_page":1,"lowest_on_page":"8.00"}),
+            5,
+        );
+        let catalog = handle(&mut db, "registry_columns", json!({"columns":[]})).unwrap();
+        assert_eq!(catalog["fields"].as_array().unwrap().len(), 2);
+        assert_eq!(catalog["rows"], json!({}));
+        let result=handle(&mut db,"registry_columns",json!({"columns":[
+            "delivery_place","item_count","file_count","okpd2","lowest_on_page","field:Поставка\nАдрес"
+        ]})).unwrap();
+        assert_eq!(
+            result["rows"],
+            json!({"97":{"delivery_place":"new","item_count":2,
+            "file_count":0,"okpd2":"11","lowest_on_page":"9.00","field:Поставка\nАдрес":"Б"}})
+        );
     }
 
     #[test]

@@ -51,6 +51,13 @@ pub struct ResearchUpdate {
 pub struct ProjectLink {
     pub profile: String,
     pub id: String,
-    /// Existing Kanzo project slug.
+    /// Copy the exact project returned by kanzo_boards for a custom board.
     pub project: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardList {
+    /// Optional saved purchase. Include current links and manual exclusions.
+    pub card: Option<crate::CardKey>,
 }

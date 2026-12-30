@@ -46,6 +46,22 @@ if [[ -n ${ZAKAZ_TEST_BINARY:-} ]]; then
   HOME="$testhome" ZAKAZ_TEST_ADAPTER="$bin/zakupki-mcp" "$ZAKAZ_TEST_BINARY" --ignored isolated_registration
 fi
 call_tool kanzo_board | jq -e '.tasks==[]'
+# Discover an empty board, link a single saved purchase twice and verify that
+# the two views share the same task. This uses only the temporary test home.
+curl -fsS "$url/api/projects" -H "Origin: $url" -H 'Content-Type: application/json' -d '{"slug":"pens","name":"Ручки"}' >/dev/null
+call_tool kanzo_boards | jq -e '.boards|any(.project=="pens" and .tool=="project_link")'
+call_tool profile_save '{"profile":"test","name":"Тест","revision":0,"selection":{"terms":["ручки"]}}' | jq -e '.revision==1'
+call_tool profile_get '{"profile":"test"}' | jq -e '.profile=="test"'
+call_tool card_save '{"profile":"test","id":"123","title":"Ручки","url":"https://example.org/123","revision":0,"stage":"inbox","decision":""}' | jq -e '.revision==1'
+card='{"card":{"profile":"test","id":"123"}}'
+call_tool research_enqueue '{"profile":"test","id":"123"}' | jq -e '.phase=="queued"'
+call_tool kanzo_boards "$card" | jq -e '.boards|any(.project=="pens" and .linked==false) and any(.kind=="research" and .linked)'
+for attempt in 1 2; do
+  call_tool project_link '{"profile":"test","id":"123","project":"pens"}' | jq -e '.included'
+done
+call_tool kanzo_boards "$card" | jq -e '[.boards[]|select(.linked and .task)|.task]|length==2 and .[0]==.[1]'
+call_tool kanzo_board '{"project":"pens"}' | jq -e '.tasks|length==1'
+call_tool kanzo_board | jq -e '.tasks|length==1'
 if [[ ${ZAKAZ_CHECK_REGISTRY:-0} == 1 ]]; then
   HOME="$testhome" "$bin/zakupki-mcp" list | jq '.tools|length'
   call_tool search '{"filters":{"inn":"7802942961"}}' | jq -e '{rows:(.rows|length), fetched:.fetched_utc}'

@@ -2,13 +2,13 @@
 (() => {
   'use strict';
   const kinds = {contract:'Договор',annex:'Приложение или допсоглашение',act:'Акт',invoice:'Счёт',other:'Другой документ'};
-  const maximum = 20 * 1024 * 1024;
+  const maximum = 1024 * 1024 * 1024;
   function size(bytes) {
     const format = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
-    return bytes < 1024 ? `${bytes} Б` : bytes < 1048576 ? `${format.format(bytes / 1024)} КБ` : `${format.format(bytes / 1048576)} МБ`;
+    return bytes < 1024 ? `${bytes} Б` : bytes < 1048576 ? `${format.format(bytes / 1024)} КБ` : bytes < maximum ? `${format.format(bytes / 1048576)} МБ` : `${format.format(bytes / maximum)} ГиБ`;
   }
   function fileUrl(item) {
-    return '/contracts/file/' + item.document + '?' + new URLSearchParams({profile:item.profile,id:item.id});
+    return '/contracts/file/' + item.document;
   }
   function renderList(list, items) {
     list.replaceChildren();
@@ -30,15 +30,17 @@
       const file = input.files[0];
       const status = form.querySelector('[data-upload-status]');
       const button = form.querySelector('button[type=submit]');
+      if (button.disabled) return;
       if (!file || !file.size) { status.textContent = 'Выберите непустой файл.'; return; }
-      if (file.size > maximum) { status.textContent = 'Размер документа не должен превышать 20 МБ.'; return; }
+      if (file.size > maximum) { status.textContent = 'Размер документа не должен превышать 1 ГиБ.'; return; }
       const key = {profile:form.dataset.profile,id:form.dataset.purchase};
-      const query = new URLSearchParams({...key,filename:file.name,kind:form.elements.namedItem('kind').value});
+      const query = new URLSearchParams({filename:file.name,kind:form.elements.namedItem('kind').value});
+      if (key.profile && key.id) { query.set('profile',key.profile); query.set('id',key.id); }
       button.disabled = true; status.textContent = 'Документ сохраняется…';
       try {
         const response = await fetch('/contracts/upload?' + query, {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
         const value = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(value.error || (response.status === 413 ? 'Размер документа не должен превышать 20 МБ.' : 'Не удалось сохранить документ.'));
+        if (!response.ok) throw new Error(value.error || (response.status === 413 ? 'Размер документа не должен превышать 1 ГиБ.' : 'Не удалось сохранить документ.'));
         if (form.dataset.profile === key.profile && form.dataset.purchase === key.id) {
           input.value = ''; status.textContent = 'Документ сохранён.';
           await onSaved(value);

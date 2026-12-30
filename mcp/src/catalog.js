@@ -1,10 +1,10 @@
 'use strict';
 // Extend Kanzo's own navigation, command search and task drawer. Loaded after app.js.
 function installCatalog({call, dialog, body, open, msg, updateLink}) {
-  const sections = {purchases:'Закупки',contracts:'Договоры',suppliers:'Поставщики',prices:'Прайсы'};
+  const sections = {purchases:'Закупки',contracts:'Документы',suppliers:'Поставщики',prices:'Прайсы'};
   const stages = {inbox:'Входящие',review:'Оценка',bid:'Участвуем',submitted:'Оферта подана',won:'Выиграли',executing:'Исполнение',completed:'Выполнено',skipped:'Пропускаем',lost:'Не выиграли'};
   const prompts = {purchases:'Название, номер или решение',contracts:'Договор, файл или результат',suppliers:'Название или предпочтения',prices:'Товар или артикул'};
-  const empty = {purchases:'Закупок пока нет',contracts:'Договоров и документов пока нет',suppliers:'Поставщиков пока нет',prices:'Позиции прайса можно добавить через Codex'};
+  const empty = {purchases:'Закупок пока нет',contracts:'Документов пока нет',suppliers:'Поставщиков пока нет',prices:'Позиции прайса можно добавить через Codex'};
   const paths = {
     purchases:'M5 5h14l2 15H3L5 5zm4 4V5a3 3 0 0 1 6 0v4',
     contracts:'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4',
@@ -26,7 +26,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     if(!url || !/^https?:\/\//i.test(url))return null;
     return el('a',{href:url,target:'_blank',rel:'noopener noreferrer'},text);
   };
-  const side=el('div',{id:'entities',role:'navigation','aria-label':'Закупки и поставщики'});
+  const side=el('div',{id:'entities',role:'navigation','aria-label':'Разделы приложения'});
   const sideButtons={};
   for (const [kind,label] of Object.entries(sections)){
     const b=btn(label,()=>browse(kind),'ghost');
@@ -44,7 +44,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
   const tools=el('div',{class:'catalog-tools'},el('label',{class:'catalog-search'},icon('search'),filter),who);
   catalog.append(el('header',{},el('div',{class:'info'},title),create),tools,rows);
   main.append(catalog);
-  let active=null, listing=0, debounce, profilesRequest=0;
+  let active=null, listing=0, debounce, profilesRequest=0, openPurchase;
   async function profiles(){
     const all=[];
     let offset=0;
@@ -86,7 +86,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     title.textContent=sections[kind];
     filter.placeholder=prompts[kind];filter.setAttribute('aria-label','Поиск · '+sections[kind]);filter.value=query;
     create.hidden=kind==='prices';
-    create.replaceChildren(icon('plus'),kind==='suppliers'?'Поставщик':kind==='contracts'?'Прикрепить документ':'Закупка');
+    create.replaceChildren(icon('plus'),kind==='suppliers'?'Поставщик':kind==='contracts'?'Загрузить документ':'Закупка');
     who.hidden=true;
     rows.replaceChildren(el('div',{class:'note'},'Загрузка…'));
     try {
@@ -98,7 +98,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
   $('#new-project-toggle').addEventListener('click',leave);
   window.addEventListener('hashchange',leave);
   document.addEventListener('keydown',e=>{
-    if(dialog.open)return;
+    if(dialog.open||!$('#settings-dialog').hidden)return;
     if((e.ctrlKey||e.metaKey)&&e.code==='KeyK'&&e.key!=='k'){
       e.preventDefault();e.stopPropagation();openSearch();return;
     }
@@ -111,10 +111,11 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     }
   },true);
   function summaryFor(kind,item){
-    const ref=[item.supplier,'№ '+item.id].join(' · ');
+    const ref=item.id?[item.supplier,'№ '+item.id].filter(Boolean).join(' · '):'Без закупки';
     if(kind==='suppliers')return [item.supplier,item.preferences || 'Закупки, договоры и прайсы',''];
     if(kind==='prices')return [item.name,item.supplier+' · '+item.sku+' · '+item.as_of,money(item.unit_kopecks)+' / '+item.unit];
     if(kind==='contracts')return [item.filename||item.title,[item.filename&&item.title,ref,item.summary].filter(Boolean).join(' · '),docs.kinds[item.kind]||stages[item.stage]];
+    if(item.supplier_count>1&&!who.value)return [item.title,'№ '+item.id+' · Поставщики: '+item.supplier_count,''];
     return [item.title,[ref,item.decision||item.summary].filter(Boolean).join(' · '),stages[item.stage]];
   }
   function resultRow(kind,item,onclick){
@@ -127,7 +128,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     if(!active)return;
     const request=++listing,kind=active;
     try{
-      const data=await call('workspace_search',{kind,profile:who.value||null,query:filter.value.trim(),offset});
+      const data=await call('workspace_search',{kind,profile:who.value||null,query:filter.value.trim(),offset,unique_purchases:true});
       if(request!==listing)return;
       const page=data[kind];
       if(!offset){rows.replaceChildren();rows.scrollTop=0;}
@@ -135,7 +136,10 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
       if(!page.items.length&&!offset){
         rows.append(el('div',{class:'note'},filter.value.trim()||who.value?'Совпадений нет':empty[kind]));
       }
-      for(const item of page.items)rows.append(resultRow(kind,item,()=>activate(kind,item)));
+      for(const item of page.items){
+        const row=resultRow(kind,item,()=>activate(kind,item));
+        rows.append(kind==='purchases'?draggablePurchase(row,keyOf(item)):row);
+      }
       if(page.next_offset!=null)rows.append(btn('Показать ещё',()=>list(page.next_offset),'btn more-entities'));
     }catch(e){if(request===listing)rows.replaceChildren(el('div',{class:'note'},e.message));}
   }
@@ -144,10 +148,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
   who.onchange=()=>list();
   async function add(kind){
     if(kind==='suppliers')return supplier();
-    if(kind==='contracts'){
-      // Select the owning purchase before accepting a file.
-      return choosePurchase();
-    }
+    if(kind==='contracts')return uploadDocument();
     return edit(null,who.value);
   }
 
@@ -183,7 +184,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     const request=++searchRequest,query=search.value.trim(),kind=scope;
     results=[];
     const [local,tasks]=await Promise.allSettled([
-      kind==='tasks'?{}:call('workspace_search',{query,kind}),
+      kind==='tasks'?{}:call('workspace_search',{query,kind,unique_purchases:true}),
       kind==='all'||kind==='tasks'?api('GET','/search?q='+encodeURIComponent(query)):[]
     ]);
     if(request!==searchRequest||searchDialog.hidden)return;
@@ -196,19 +197,24 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
       found.append(row);
     }
     const label=s=>found.append(el('div',{class:'label'},s));
+    const shownPurchaseTasks=new Set();
     for(const [group,name] of Object.entries(sections)){
       const page=local.value?.[group];
       if(!page?.items.length)continue;
       label(name);
       const limit=kind==='all'?4:30;
-      for(const row of page.items.slice(0,limit))append({entity:group,row},resultRow(group,row));
+      for(const row of page.items.slice(0,limit)){
+        append({entity:group,row},resultRow(group,row));
+        if(group==='purchases')for(const id of row.linked_tasks??[row.task])shownPurchaseTasks.add(id);
+      }
       if(page.items.length>limit||page.next_offset!=null){
         append({entity:group,more:true,query},btn('Все совпадения →',null,'result entity-more'));
       }
     }
-    if(tasks.value?.length){
+    const taskResults=(tasks.value??[]).filter(task=>!shownPurchaseTasks.has(task.id));
+    if(taskResults.length){
       label('Задачи');
-      for(const task of tasks.value){
+      for(const task of taskResults){
         append(task,el('button',{type:'button',class:'result'},
           el('span',{class:'dot',style:'background:'+projectColor(task.project)}),
           el('span',{class:'body'},el('span',{class:'title'},task.title),...summary(task)),
@@ -270,7 +276,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
   function amount(n){
     return n==null?'':Math.floor(n/100)+','+String(n%100).padStart(2,'0');
   }
-  async function edit(record=null,preferred='',draft={}){
+  async function edit(record=null,preferred='',draft={},afterSave=null){
     const pane=view(record?'Закупка':'Новая закупка');
     try{
       const [history,suppliers]=await Promise.all([
@@ -312,7 +318,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
         line(suppliers.length?field('Поставщик',company):null,field('Статус',stage)),
         field('Решение',el('textarea',{name:'decision',rows:2,placeholder:'Условия, риски и обоснование'},card.decision||'')),
         field('Ссылка на решение',input('decision_url',card.decision_url,{type:'url'})),outcome,
-        actions(submit(record?'Сохранить':'Добавить на доску'),record?btn('Документы',()=>files(record)):null));
+        actions(submit(record?'Сохранить':afterSave?'Добавить закупку':'Сохранить закупку'),record?btn('Документы',()=>files(record)):null));
       pane.append(form);
       if(history){
         pane.append(el('details',{},el('summary',{},'История изменений'),
@@ -326,6 +332,18 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
       bindSave(pane,form,async data=>{
         const saved=await call('purchase_save',{...data,profile:company.value,revision:card.revision});
         if(!current(pane))return;
+        if(afterSave){
+          const retry=btn('Продолжить',async()=>{
+            retry.disabled=true;
+            try{await afterSave(saved);}
+            catch(error){if(current(pane))warning(error);}
+            finally{retry.disabled=false;}
+          },'do');
+          form.replaceChildren(el('p',{},'Закупка сохранена.'),retry);
+          retry.disabled=true;
+          try{await afterSave(saved);}finally{retry.disabled=false;}
+          return;
+        }
         if(saved.kanzo_warning){
           msg('Закупка сохранена. Связать её с задачей пока не удалось.');
           form.replaceChildren(btn('Повторить привязку',()=>publish(saved)));return;
@@ -344,21 +362,28 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
       dialog.close();await loadBoard();await list();await openTask(link.task);
     }catch(error){warning(error);}
   }
-  async function choosePurchase(){
-    const pane=view('К какой закупке прикрепить документ?');
+  async function choosePurchase({title,onSelect,profile=who.value}={}){
+    const pane=view(title);
     const searchBox=input('q','',{type:'search',placeholder:'Найти закупку',maxlength:200});
     const listBox=el('div',{class:'results'});
-    pane.append(searchBox,listBox,actions(btn('Новая закупка',()=>edit(null,who.value))));
-    let request=0,timer;
+    pane.append(searchBox,listBox);
+    let request=0,timer,choosing=false;
+    async function selectRow(row){
+      if(choosing)return;
+      choosing=true;
+      try{await onSelect(row);}
+      catch(error){if(current(pane))warning(error);}
+      finally{choosing=false;}
+    }
     async function show(offset){
       const n=++request;
       try{
-        const res=await call('workspace_search',{kind:'purchases',profile:who.value||null,query:searchBox.value,offset});
+        const res=await call('workspace_search',{kind:'purchases',profile:profile||null,query:searchBox.value,offset,unique_purchases:false});
         if(request!==n||!current(pane))return;
         const page=res.purchases;
         if(!offset)listBox.replaceChildren();
         listBox.querySelector('.more-entities')?.remove();
-        for(const row of page.items)listBox.append(resultRow('purchases',row,()=>files(row)));
+        for(const row of page.items)listBox.append(resultRow('purchases',row,()=>selectRow(row)));
         if(page.next_offset!=null)listBox.append(btn('Ещё',()=>show(page.next_offset),'btn more-entities'));
         if(!page.items.length&&!offset)listBox.append(el('p',{},'Нет подходящих закупок'));
       }catch(error){if(current(pane))warning(error);}
@@ -367,18 +392,62 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     focus(searchBox);await show(0);
   }
 
+  function documentForm(item={}, label='Загрузить'){
+    const type=el('select',{name:'kind'});
+    for(const [key,name] of Object.entries(docs.kinds))type.add(new Option(name,key));
+    type.value=item.id?'contract':'other';
+    return el('form',{'data-doc-upload':'','data-profile':item.profile,'data-purchase':item.id},
+      field('Тип документа',type),field('Файл до 1 ГиБ',input('file','',{type:'file',required:true})),
+      actions(submit(label)),el('p',{'data-upload-status':'',role:'status'}));
+  }
+
+  function uploadDocument(){
+    const pane=view('Загрузить документ');
+    const form=documentForm();
+    pane.append(form);
+    docs.bind(form,async saved=>{
+      if(current(pane))await documentDetails(saved);
+      await list();
+    });
+  }
+
+  async function documentDetails(item){
+    const pane=view('Документ');
+    const download=el('a',{href:docs.fileUrl(item),download:item.filename},item.filename);
+    const label=[docs.kinds[item.kind],item.size_bytes&&docs.size(item.size_bytes)].filter(Boolean).join(' · ');
+    pane.append(el('h3',{},item.filename),el('p',{},label),download);
+    const bind=btn(item.id?'Изменить связь':'Привязать к закупке',()=>choosePurchase({
+      title:'К какой закупке привязать документ?',
+      profile:'',
+      onSelect:purchase=>change(keyOf(purchase),purchase.title)
+    }));
+    const unlink=btn('Убрать связь',()=>change({profile:null,id:null},null));
+    const controls=actions(bind,item.id?unlink:null);
+    if(item.id&&openPurchase)controls.prepend(btn('Открыть закупку',()=>openPurchase(item)));
+    pane.append(el('p',{},item.id?(item.title||'Закупка № '+item.id):'Без закупки'),controls);
+    let saving=false;
+    async function change(key,title){
+      if(saving)return;
+      const origin=body.firstElementChild;
+      saving=true;bind.disabled=unlink.disabled=true;
+      try{
+        const saved=await call('document_link',{document:item.document,revision:item.revision,...key});
+        if(current(origin))documentDetails({...item,...saved,title});
+        await list();
+        if(state.task)await updateLink();
+      }catch(error){if(current(origin))warning(error);}
+      finally{saving=false;bind.disabled=unlink.disabled=false;}
+    }
+  }
+
   async function files(item){
     const pane=view('Договоры и документы');
     const listBox=el('ul',{class:'document-list'});
-    const type=el('select',{name:'kind'});
-    for(const [key,label] of Object.entries(docs.kinds))type.add(new Option(label,key));
-    const form=el('form',{'data-doc-upload':'','data-profile':item.profile,'data-purchase':item.id},
-      field('Тип документа',type),field('Файл до 20 МБ',input('file','',{type:'file',required:true})),
-      actions(submit('Прикрепить')),el('p',{'data-upload-status':'',role:'status'}));
+    const form=documentForm(item,'Прикрепить');
     const more=btn('Ещё документы',()=>load(more.dataset.offset));more.hidden=true;
     const headline=el('strong',{},item.title||'');
     const links=actions(btn('Решение и результат',()=>edit(item)));
-    if(item.task)links.append(btn('В задачу',()=>activate('purchases',item)));
+    if(openPurchase)links.append(btn('Закупка',()=>openPurchase(item)));
     pane.append(headline,links,listBox,more,form);
     let all=[];
     async function load(offset=0){
@@ -406,7 +475,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
   }
   async function activate(kind,item){
     if(kind==='suppliers')return supplier(item.profile);
-    if(kind==='contracts')return files(item);
+    if(kind==='contracts')return item.document?documentDetails(item):files(item);
     if(kind==='prices'){
       const pane=view('Позиция прайса');
       pane.append(el('strong',{},item.name),el('p',{},item.supplier+' · '+item.sku),
@@ -414,14 +483,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
         actions(btn('Поставщик',()=>supplier(item.profile)),btn('Весь прайс',()=>browse('prices',item.profile))));
       return;
     }
-    if(item.task){
-      try{
-        await api('GET','/tasks/'+item.task);
-        dialog.close();
-        await openTask(item.task);return;
-      }catch{/* Keep the purchase editable after the linked task has been removed. */}
-    }
-    return edit(item);
+    return openPurchase?openPurchase(item):edit(item);
   }
   dialog.addEventListener('mousedown',e=>e.stopPropagation());
   // Consume old bookmarks once. Kanzo owns the project/task hash.
@@ -435,5 +497,5 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     else if(section==='contracts'&&profile&&id)files({profile,id});
     else if(Object.hasOwn(sections,section))browse(section,profile);
   }
-  return {browse,leave,edit,files,list};
+  return {browse,leave,edit,files,list,choosePurchase,setPurchaseOpener:handler=>{openPurchase=handler;}};
 }

@@ -204,7 +204,7 @@ pub struct CardKey {
     pub id: String,
 }
 
-/// A document belongs to a purchase in one supplier profile, not to a Kanzo column.
+/// A local document can be linked to a purchase in a supplier profile.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentKind {
@@ -229,8 +229,8 @@ impl DocumentKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentUpload {
-    pub profile: String,
-    pub id: String,
+    pub profile: Option<String>,
+    pub id: Option<String>,
     pub filename: String,
     #[serde(default)]
     pub kind: DocumentKind,
@@ -238,12 +238,23 @@ pub struct DocumentUpload {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Documents {
-    pub profile: String,
+    /// Omit to list all local documents.
+    pub profile: Option<String>,
     /// Omit to list documents for every purchase in this profile.
     pub id: Option<String>,
     #[serde(default)]
     pub offset: u32,
 }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentLink {
+    pub document: i64,
+    pub revision: i64,
+    pub profile: Option<String>,
+    pub id: Option<String>,
+}
+pub const LOCAL_DOCUMENT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// Limit for cached public registry attachments.
 pub const DOCUMENT_MAX_BYTES: usize = 20 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -301,10 +312,18 @@ pub struct Page {
 
 #[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
+pub struct KnowledgeQuery {
+    /// Optional Latin name of a single entry.
+    pub code: Option<String>,
+    pub offset: u32,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
 pub struct NotesSearch {
-    /// Literal words in the note. Empty lists available notes.
+    /// Literal words in the note. Empty lists all notes.
     pub query: String,
-    /// Include shared notes plus this supplier's notes.
+    /// Restrict to unlinked notes and purchases associated with this supplier.
     pub profile: Option<String>,
     /// With profile, include only this purchase and unlinked notes.
     pub id: Option<String>,
@@ -430,6 +449,8 @@ pub struct WorkspaceSearch {
     pub kind: SearchKind,
     /// Restrict to one supplier profile. Omit to include all suppliers.
     pub profile: Option<String>,
+    /// Group supplier records of the same procurement in purchase results.
+    pub unique_purchases: bool,
     /// Page offset per group. Use a specific kind for the next page.
     pub offset: u32,
 }
