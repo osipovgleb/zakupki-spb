@@ -6,9 +6,10 @@ const vm=require('node:vm');
 
 function setup(invoke=async()=>({seconds:120})){
   const calls=[],errors=[];
+  let tick;
   const el=(tag,attrs,...children)=>{
     const events={};
-    return {...attrs,tag,children,dataset:{},setAttribute(k,v){this[k]=v;},
+    return {...attrs,tag,children,style:{},dataset:{},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b;},setAttribute(k,v){this[k]=v;},
       focus(){},click(){if(!this.disabled)return this.onclick({detail:1});},
       addEventListener(k,fn){events[k]=fn;},dispatchEvent(e){events[e.type]?.(e);},
       setRangeText(text,start,end){this.value=this.value.slice(0,start)+text+this.value.slice(end);}
@@ -16,7 +17,7 @@ function setup(invoke=async()=>({seconds:120})){
   };
   const window=new EventTarget();
   let check,visible=true;
-  const ctx=vm.createContext({el,window,Event,crypto:require('node:crypto'),setInterval:()=>1,clearInterval(){},
+  const ctx=vm.createContext({el,window,Event,crypto:require('node:crypto'),setInterval:fn=>{tick=fn;return 1;},clearInterval(){},
     MutationObserver:class {constructor(callback){check=callback;}observe(){}disconnect(){}}
   });
   vm.runInContext(readFileSync(resolve(__dirname,'../src/agents/composer.js'),'utf8'),ctx);
@@ -30,7 +31,7 @@ function setup(invoke=async()=>({seconds:120})){
     input.selectionStart=input.selectionEnd=text.length;
     input.dispatchEvent(new Event('input'));
   }
-  return {action,cancel,mic,codex,input,type,composer,calls,errors,hide(){visible=false;check();}};
+  return {action,cancel,mic,codex,input,type,composer,calls,errors,tick:()=>tick(),hide(){visible=false;check();}};
 }
 
 test('the same chat button sends, steers or stops without turning Enter into an interrupt',()=>{
@@ -99,4 +100,36 @@ test('microphone denial preserves the existing draft',async()=>{
   assert.match(errors[0],/Нет доступа/);
   assert.equal(input.value,'Продолжить проверку');
   assert.equal(composer.locked(),false);
+});
+
+test('live words replace each previous partial and meter follows the input level',async()=>{
+  const frames=[{level:.8,text:'Проверь цены'},{level:0,text:'Проверь цены на бумагу'}];
+  const {composer,input,type,mic,tick,cancel,calls}=setup(async op=>op==='voice_poll'?frames.shift():{seconds:120});
+  type('Задача на завтра');
+  input.selectionStart=0;input.selectionEnd=6;
+  await mic.click();
+  await tick();
+  const bars=composer.node.children[2].children[0].children;
+  assert.equal(input.value,'Проверь цены на завтра');
+  assert.equal(bars.at(-1).style.height,'21px');
+  await tick();
+  assert.equal(input.value,'Проверь цены на бумагу на завтра');
+  assert.equal(bars.at(-1).style.height,'3px');
+  cancel.click();
+  assert.equal(input.value,'Задача на завтра');
+  assert.equal(input.selectionEnd,6);
+  assert.deepEqual(calls,[]);
+});
+test('a slow poll cannot replace confirmed text or submit a message',async()=>{
+  let resolve;
+  const {input,type,mic,tick,calls}=setup(async op=>op==='voice_poll'?new Promise(r=>{resolve=r;}):
+    op==='voice_start'?{seconds:120}:{text:'товар'});
+  type('Проверь');
+  await mic.click();
+  const pending=tick();
+  await mic.click();
+  resolve({text:'товары',level:.6});
+  await pending;
+  assert.equal(input.value,'Проверь товар');
+  assert.deepEqual(calls,[]);
 });

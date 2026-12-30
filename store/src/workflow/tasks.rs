@@ -5,6 +5,7 @@ pub(super) fn save(db: &Connection, p: &str, id: &str, t: PersonalTask) -> Resul
     ensure!(
         valid_key(&t.key)
             && required(&t.text, 4000)
+            && t.reason.as_ref().is_none_or(|s| s.chars().count() <= 1000)
             && matches!(priority, "normal" | "high")
             && t.reminder.as_deref().is_none_or(|s| s.len() == 16
                 && chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_ok()),
@@ -64,6 +65,11 @@ pub(super) fn save(db: &Connection, p: &str, id: &str, t: PersonalTask) -> Resul
         )?;
         note
     };
+    db.execute(
+        "INSERT INTO task_context(note,reason,actor) VALUES(?1,?2,(SELECT actor FROM request_author))
+         ON CONFLICT(note) DO UPDATE SET reason=coalesce(excluded.reason,task_context.reason)",
+        params![note,t.reason],
+    )?;
     if let Some(child) = t.related {
         ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM research_links WHERE profile=?1 AND purchase=?2 AND related=?3)",params![p,id,child],|r|r.get::<_,bool>(0))?,bad("Позиция другого тендера"));
         db.execute(
@@ -198,4 +204,50 @@ pub(super) fn similar(db: &Connection, p: &str, id: &str, t: Experience) -> Resu
         }
     }
     Ok(json!({"items":items}))
+}
+
+// Include attribution and handoff status only. Conversation text stays in the chat.
+pub(super) fn specialists(db: &Connection, p: &str, id: &str) -> Result<Vec<Value>> {
+    let mut stmt=db.prepare(
+        "SELECT c.agent,c.task,m.role,s.agent,CASE WHEN m.role IN ('event','error') THEN m.message END,m.created_at,c.thread
+         FROM chats c JOIN chat_messages m USING(thread) LEFT JOIN chat_speakers s USING(seq)
+         WHERE c.task IN (SELECT task FROM kanzo_links WHERE profile=?1 AND purchase=?2)
+         AND (m.role IN ('event','error') OR (s.agent IS NOT NULL AND m.role='assistant'))
+         ORDER BY m.seq DESC")?;
+    let mut rows = stmt.query(params![p, id])?;
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let role: String = row.get(2)?;
+        let speaker: Option<String> = row.get(3)?;
+        let message: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+        let (name, status) = if role == "assistant" {
+            (speaker.as_deref().unwrap_or_default(), "replied")
+        } else if role == "event"
+            && let Some(name) = message
+                .strip_prefix("Поручение передано агенту «")
+                .and_then(|s| s.strip_suffix('»'))
+        {
+            (name, "started")
+        } else if role == "event"
+            && let Some(name) = message
+                .strip_prefix("Агент «")
+                .and_then(|s| s.strip_suffix("» передал результат. Главный проверяет выводы."))
+        {
+            (name, "returned")
+        } else if role == "error"
+            && let Some((name, _)) = message
+                .strip_prefix("Агент «")
+                .and_then(|s| s.split_once("» не завершил проверку."))
+        {
+            (name, "failed")
+        } else {
+            continue;
+        };
+        if name.is_empty() || !seen.insert(name.to_string()) {
+            continue;
+        }
+        result.push(json!({"thread":row.get::<_,String>(6)?,"lead":row.get::<_,String>(0)?,"task":row.get::<_,i64>(1)?,"name":name,"status":status,"recorded_at":row.get::<_,String>(5)?}));
+    }
+    Ok(result)
 }

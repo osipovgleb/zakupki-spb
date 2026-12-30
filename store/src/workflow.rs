@@ -113,12 +113,13 @@ fn source(db: &Connection, p: &str, id: &str) -> Result<String> {
     )?)
 }
 pub fn detail(db: &Connection, p: &str, id: &str, item: &mut Value) -> Result<()> {
+    item["specialists"] = json!(tasks::specialists(db, p, id)?);
     item["events"]=json!(read_many(db,"SELECT json_object('seq',seq,'kind',kind,'revision',revision,'detail',detail,'note',note),recorded_at
         FROM tender_events WHERE profile=?1 AND purchase=?2 ORDER BY seq DESC",params![p,id])?);
     item["personal_tasks"]=json!(read_many(db,"SELECT json_object('note',n.note,'text',n.text,'revision',n.revision,'state',
         CASE WHEN n.state!='done' AND n.note IN (SELECT note FROM cancelled_notes) THEN 'cancelled' ELSE n.state END,'archived',n.note IN (SELECT note FROM cancelled_notes),'original_state',n.state,
-        'reminder',n.reminder,'priority',t.priority,'blocking',t.blocking,'key',t.task_key)
-        FROM note_purchase_scope s JOIN notes n USING(note) LEFT JOIN personal_tasks t USING(note)
+        'reminder',n.reminder,'priority',t.priority,'blocking',t.blocking,'key',t.task_key,'reason',ctx.reason,'actor',json(ctx.actor))
+        FROM note_purchase_scope s JOIN notes n USING(note) LEFT JOIN personal_tasks t USING(note) LEFT JOIN task_context ctx USING(note)
         WHERE s.profile=?1 AND s.purchase=?2 ORDER BY n.note DESC",params![p,id])?);
     item["placements"]=json!(read_many(db,"SELECT json_object('project',l.project,'task',l.task,'archived',
       l.source_key IN (SELECT source_key FROM closed_tenders) OR EXISTS(SELECT 1 FROM archived_tasks a WHERE a.task=l.task AND a.project=l.project))

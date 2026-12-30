@@ -84,6 +84,7 @@ function taskTabs(panel,chat){
       if(pages[active]===chat)show();
     },
     card:()=>select(0),
+    showPurchases:()=>select(3),
     open:()=>select(1),
     reset(){
       select(0);

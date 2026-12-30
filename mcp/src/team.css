@@ -114,3 +114,33 @@ body:has(main.notes-active) #bulk :is(input,#bulk-delete){display:none}
  #team-page .team-scroll{padding-inline:10px}
  #team-page .field{font-size:16px}
 }
+
+/* Tasks open with the decision and its evidence. Editing stays available below. */
+.note-context{display:grid;gap:14px;max-width:780px;margin:4px auto 20px;line-height:1.5}
+.note-context h3,.note-context p,.note-context h4,.note-context dl,.note-context dd{margin:0;overflow-wrap:anywhere}
+.note-context h3{font-size:20px;line-height:1.35}
+.note-context h4{font-size:14px;margin-top:20px}
+.note-context small,.note-tender,.task-estimate dt,.note-original,.note-edit>summary{font-size:13px;color:var(--muted)}
+.note-context .team-line{margin:6px 0}
+.note-context .note-tender{overflow-wrap:anywhere}
+.note-edit{max-width:780px;margin:0 auto;border-top:1px solid var(--border);padding-top:14px}
+.note-edit>summary,.note-context summary,.study-contributors summary{cursor:pointer}
+.note-edit[open]>summary,.note-original[open]>summary{margin-bottom:12px}
+.note-links .team-link.note-target{margin-left:0;color:var(--text);flex:1;padding-left:0}
+.note-reason{font-size:13px;color:var(--muted);margin:6px 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.note-context .task-estimate{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px;border-radius:15px;background:var(--field);padding:14px 16px;margin-top:16px}
+.task-estimate dd{font-variant-numeric:tabular-nums;font-size:16px;font-weight:550}
+.task-estimate .negative dd{color:var(--danger,#ec6464)}
+.study-who{display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-size:13px;line-height:1.45;margin:8px 0}
+.study-who .agent-face{width:26px;height:26px;border:0;flex:none;background:transparent}
+.study-who span,.study-who time,.study-contributors p{color:var(--muted)}
+.study-who time{margin-left:auto;font-size:12px}
+.study-contributors summary{list-style:none}
+.study-contributors summary::-webkit-details-marker{display:none}
+.study-contributors summary .study-who::after{content:'›';color:var(--muted);font-size:17px}
+.study-contributors details[open] .study-who::after{transform:rotate(90deg)}
+.study-contributors details p{margin:6px 0 10px 33px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.study-contributors:empty{display:none}
+.study-person{display:flex;align-items:baseline;gap:12px}
+.study-person>:first-child{min-width:0;flex:1}
+.study-person .team-link{flex:none;font-size:13px}

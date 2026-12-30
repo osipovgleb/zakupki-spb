@@ -188,12 +188,13 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
     let query = fold(&q.query);
     let mut stmt=db.prepare("SELECT json_object('note',n.note,'revision',n.revision,'text',n.text,'state',n.state,
         'reminder',n.reminder,'updated_at',n.updated_at,'manual_archive',EXISTS(SELECT 1 FROM archived_notes z WHERE z.note=n.note),'priority',p.priority,'blocking',p.blocking,'task_key',p.task_key,
+        'tender_id',p.purchase,'reason',ctx.reason,'actor',json(ctx.actor),
         'purchases',json(CASE WHEN ?1 OR ?2 IS NULL THEN
             (SELECT json_group_array(json_object('profile',l.profile,'id',l.purchase,'source_key',i.source_key))
              FROM note_purchases l JOIN purchase_identities i USING(profile,purchase) WHERE l.note=n.note)
             ELSE (SELECT json_group_array(json_object('profile',s.profile,'id',s.purchase))
              FROM note_purchase_scope s WHERE s.note=n.note AND s.profile=?2 AND (?3 IS NULL OR s.purchase=?3)) END))
-        FROM notes n LEFT JOIN personal_tasks p USING(note) WHERE (n.note IN (SELECT note FROM cancelled_notes))=?4 AND (?2 IS NULL
+        FROM notes n LEFT JOIN personal_tasks p USING(note) LEFT JOIN task_context ctx USING(note) WHERE (n.note IN (SELECT note FROM cancelled_notes))=?4 AND (?2 IS NULL
             OR NOT EXISTS(SELECT 1 FROM note_purchases l WHERE l.note=n.note)
             OR EXISTS(SELECT 1 FROM note_purchase_scope s WHERE s.note=n.note AND s.profile=?2 AND (?3 IS NULL OR s.purchase=?3)))
         ORDER BY state='done',CASE WHEN ?1 THEN position END,n.updated_at DESC,n.note DESC")?;
@@ -204,7 +205,11 @@ fn list(db: &Connection, v: Value, editor: bool) -> Result<Value> {
     let limit = if editor { 100 } else { 20 };
     while let Some(row) = rows.next()? {
         let mut n: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
-        let text = fold(n["text"].as_str().unwrap_or_default());
+        let text = fold(&format!(
+            "{} {}",
+            n["text"].as_str().unwrap_or_default(),
+            n["reason"].as_str().unwrap_or_default()
+        ));
         if !query.split_whitespace().all(|s| text.contains(s)) {
             continue;
         }

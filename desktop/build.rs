@@ -6,6 +6,7 @@ fn main() {
         .flag("-fblocks")
         .compile("microphone");
     println!("cargo:rustc-link-lib=framework=AVFoundation");
+    println!("cargo:rustc-link-lib=framework=CoreMedia");
     println!("cargo:rustc-link-lib=framework=Foundation");
     tauri_build::try_build(
         tauri_build::Attributes::new()

@@ -36,12 +36,15 @@ function chatComposer({input,invoke,openCodex,submit,showError,visible,onChange}
   }
   composerIcon(codex,'codex','Открыть в Codex');
   composerIcon(cancel,'cancel','Отменить диктовку');
-  const caption=el('span',{class:'voice-caption',role:'status'});
+  const bars=Array.from({length:13},()=>el('i',{}));
+  const meter=el('span',{class:'voice-meter','aria-hidden':'true'},...bars);
+  const time=el('span',{class:'voice-time'});
+  const caption=el('span',{class:'voice-caption','aria-label':'Уровень микрофона'},meter,time);
   const node=el('div',{class:'chat-bubble'},codex,input,caption,cancel,mic,action);
   let running=false,busy=true,recording=null,phase='',clock,observer,recipient='',ready=false;
   function paint(){
     input.readOnly=!!recording||busy;
-    input.hidden=!!recording;
+    action.hidden=!!recording;
     caption.hidden=!recording;
     cancel.hidden=!recording;
     mic.disabled=busy||!!recording&&phase!=='recording';
@@ -49,7 +52,7 @@ function chatComposer({input,invoke,openCodex,submit,showError,visible,onChange}
     action.disabled=busy||!!recording||op!=='stop'&&(!input.value.trim()||running&&(!ready||op==='compact'));
     const label=op==='stop'?'Остановить агента':op==='steer'?'Уточнить для агента «'+recipient+'»':op==='compact'?'Сжать контекст':'Отправить сообщение';
     composerIcon(action,op==='stop'?'stop':'send',label);
-    input.placeholder=running?'Уточнить для агента «'+recipient+'»':'Задать следующий вопрос';
+    input.placeholder=recording?recording.hint:running?'Уточнить для агента «'+recipient+'»':'Задать следующий вопрос';
     composerIcon(mic,recording?'done':'mic',recording?'Завершить диктовку':'Начать голосовой ввод');
   }
   const clear=()=>{
@@ -59,23 +62,65 @@ function chatComposer({input,invoke,openCodex,submit,showError,visible,onChange}
     window.removeEventListener('zakaz-chat-hidden',discard);
     recording=null;
     phase='';
-    caption.textContent='';
+    time.textContent='';
     paint();
     onChange();
   };
   function discard(){
     if(!recording)return;
     const {token}=recording;
+    restore(recording);
     clear();
     invoke('voice_cancel',{token}).catch(showError);
     if(visible())input.focus();
   }
+  function restore(session){
+    input.value=session.draft;
+    input.setSelectionRange(session.start,session.end);
+    input.scrollTop=session.scroll;
+  }
+  function preview(session,text){
+    if(session.partial===text)return;
+    session.partial=text;
+    if(!text){restore(session);return;}
+    const before=session.draft.slice(0,session.start),after=session.draft.slice(session.end);
+    const insert=dictatedText(before,after,text);
+    if(before.length+after.length+insert.length>input.maxLength)throw new Error('Не хватает места в черновике. Сократите текст.');
+    // Preview is provisional. Only a confirmed result dispatches an input event.
+    input.value=before+insert+after;
+    const caret=before.length+insert.length;
+    input.setSelectionRange(caret,caret);
+    if(!after)input.scrollTop=input.scrollHeight;
+  }
+  async function poll(session){
+    if(recording!==session||session.polling||phase!=='recording')return;
+    session.polling=true;
+    try{
+      const {level,text,done}=await invoke('voice_poll',{token:session.token});
+      if(recording!==session||phase!=='recording')return;
+      if(done)return finish();
+      const elapsed=Math.floor((Date.now()-session.started)/1000);
+      if(elapsed>=session.seconds)return finish();
+      const value=Math.min(1,Math.max(0,Number(level)||0));
+      session.levels.shift();session.levels.push(value);
+      bars.forEach((bar,i)=>bar.style.height=(3+Math.round(session.levels[i]*23))+'px');
+      time.textContent=Math.floor(elapsed/60)+':'+String(elapsed%60).padStart(2,'0');
+      if(value>.1)session.lastSound=Date.now();
+      session.hint=Date.now()-session.lastSound>2400?'Не слышу звука. Проверь микрофон':'Говори…';
+      input.placeholder=session.hint;
+      preview(session,text||'');
+    }catch(e){
+      if(recording===session&&phase==='recording'){discard();showError(e);}
+    }finally{session.polling=false;}
+  }
   async function begin(){
     if(busy||recording||!visible())return;
-    const session={token:crypto.randomUUID(),start:input.selectionStart,end:input.selectionEnd};
+    const session={token:crypto.randomUUID(),draft:input.value,scroll:input.scrollTop,start:input.selectionStart,end:input.selectionEnd,
+      levels:bars.map(()=>0),partial:'',hint:'Включаю микрофон…'};
+    bars.forEach(bar=>bar.style.height='3px');
     recording=session;
     phase='starting';
-    caption.textContent='Включаем микрофон…';
+    time.textContent='…';
     showError('');
     paint();onChange();
     observer=new MutationObserver(()=>{if(!visible())discard();});
@@ -86,14 +131,12 @@ function chatComposer({input,invoke,openCodex,submit,showError,visible,onChange}
       const {seconds}=await invoke('voice_start',{token:session.token});
       if(recording!==session)return;
       if(!visible())return discard();
+      session.started=session.lastSound=Date.now();
+      session.seconds=seconds;
+      session.hint='Говори…';
+      time.textContent='0:00';
       phase='recording';paint();
-      const started=Date.now();
-      const tick=()=>{
-        const elapsed=Math.floor((Date.now()-started)/1000);
-        if(elapsed>=seconds)return finish();
-        caption.textContent='Запись · '+Math.floor(elapsed/60)+':'+String(elapsed%60).padStart(2,'0');
-      };
-      clock=setInterval(tick,500);tick();
+      clock=setInterval(()=>poll(session),70);
     }catch(e){if(recording===session){clear();showError(e);}}
   }
   async function finish(){
@@ -101,17 +144,15 @@ function chatComposer({input,invoke,openCodex,submit,showError,visible,onChange}
     const session=recording;
     clearInterval(clock);
     phase='recognizing';
-    caption.textContent='Распознаём на Mac…';
+    time.textContent='…';
+    session.hint='Уточняю текст…';
     paint();
     try{
       const {text}=await invoke('voice_finish',{token:session.token});
       if(recording!==session||!visible())return;
-      const {start,end}=session;
-      const insert=dictatedText(input.value.slice(0,start),input.value.slice(end),text);
-      if(input.value.length-end+start+insert.length>input.maxLength)throw new Error('Не хватает места в черновике. Сократите текст.');
-      input.setRangeText(insert,start,end,'end');
+      preview(session,text);
       input.dispatchEvent(new Event('input',{bubbles:true}));
-    }catch(e){if(recording===session)showError(e);}
+    }catch(e){if(recording===session){restore(session);showError(e);}}
     finally{
       if(recording===session){
         clear();

@@ -566,3 +566,51 @@ fn independent_purchase_uses_the_same_quantity_rounding_as_the_plan() {
     assert_eq!(item["product"]["unit_kopecks"], 101);
     assert_eq!(item["price_kopecks"], 152);
 }
+
+#[test]
+fn personal_task_explains_the_reason_and_tracks_only_its_own_specialist() {
+    let mut db = db();
+    study(&mut db, "123");
+    study(&mut db, "456");
+    handle(
+        &mut db,
+        "link",
+        json!({"task":8,"profile":"office","id":"123"}),
+    )
+    .unwrap();
+    handle(&mut db,"chat",json!({"action":"start","thread":"a","task":8,"agent":"Главный","revision":1,"model":"x","message":"Вопрос"})).unwrap();
+    handle_from(&mut db,"personal_task",json!({"profile":"office","id":"123","key":"deadline","text":"Уточните срок","reason":"Поставка до пятницы"}),"mcp").unwrap();
+    let list = handle(&mut db, "notes_board", json!({})).unwrap();
+    let task = &list["items"][0];
+    assert_eq!(task["reason"], "Поставка до пятницы");
+    assert_eq!(task["tender_id"], "123");
+    assert_eq!(task["actor"]["kind"], "mcp");
+    assert_eq!(get(&mut db)["personal_tasks"][0]["reason"], task["reason"]);
+    for (event, status) in [
+        ("Поручение передано агенту «Закупщик»", "started"),
+        (
+            "Агент «Закупщик» передал результат. Главный проверяет выводы.",
+            "returned",
+        ),
+    ] {
+        handle(
+            &mut db,
+            "chat",
+            json!({"action":"append","thread":"a","role":"event","message":event}),
+        )
+        .unwrap();
+        let steps = get(&mut db)["specialists"].clone();
+        assert_eq!(steps.as_array().unwrap().len(), 1);
+        assert_eq!(steps[0]["name"], "Закупщик");
+        assert_eq!(steps[0]["status"], status);
+        assert_eq!(steps[0]["thread"], "a");
+        assert!(steps[0].get("message").is_none());
+    }
+    let other = handle(
+        &mut db,
+        "research_get",
+        json!({"profile":"office","id":"456"}),
+    )
+    .unwrap();
+    assert_eq!(other["specialists"], json!([]));
+}

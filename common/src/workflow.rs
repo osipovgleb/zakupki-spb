@@ -54,7 +54,10 @@ pub struct PersonalTask {
     pub id: String,
     /// Stable task key unique within the tender. Reuse for retries.
     pub key: String,
+    /// One short action for the owner, starting with a verb.
     pub text: String,
+    /// Why this action is needed, separate from the action and its deadline.
+    pub reason: Option<String>,
     /// Moscow time YYYY-MM-DDTHH:MM
     pub reminder: Option<String>,
     /// normal or high

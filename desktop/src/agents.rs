@@ -646,7 +646,7 @@ fn execute(window: &tauri::WebviewWindow, op: &str, data: Value) -> Result<Value
         .try_read()
         .map_err(|_| anyhow::anyhow!("Идёт очистка данных."))?;
     match op {
-        "voice_start" | "voice_finish" | "voice_cancel" => crate::voice::command(op, data),
+        "voice_start" | "voice_poll" | "voice_finish" | "voice_cancel" => crate::voice::command(op, data),
         "cleanup_preview" => crate::cleanup::preview(),
         "schedules" | "schedule_save" | "schedule_toggle" | "schedule_delete" => {
             crate::schedules::command(window, op, data)

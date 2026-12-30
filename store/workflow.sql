@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS personal_tasks(
  UNIQUE(profile,purchase,task_key),
  FOREIGN KEY(profile,purchase) REFERENCES purchase_identities ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS task_context(
+ note INTEGER PRIMARY KEY REFERENCES personal_tasks(note) ON DELETE CASCADE,
+ reason TEXT, actor TEXT CHECK(actor IS NULL OR json_valid(actor))
+);
 CREATE TABLE IF NOT EXISTS tender_followups(
  profile TEXT NOT NULL, purchase TEXT NOT NULL, reason TEXT NOT NULL,
  serial INTEGER PRIMARY KEY AUTOINCREMENT, error TEXT,

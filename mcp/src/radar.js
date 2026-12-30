@@ -782,7 +782,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
   function chain(r){
     const status=el('span',{class:r.followup_error?'urgent':''},currentStep(r));
     const list=el('details',{class:'flow-chain'},el('summary',{},'Цепочка действий',status));
-    const tasks=new Map(r.personal_tasks.map(t=>[t.note,t.text]));
+    const tasks=new Map(r.personal_tasks.map(t=>[t.note,taskHeadline(t)]));
     for(const entry of studyTimeline(r)){
       const time=globalThis.ZakazLocale.fullTime(entry.recorded_at);
       if(entry.kind){
@@ -803,8 +803,12 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     }
     return list;
   }
+  function contributors(r){
+    return contributionList(r,brief.portrait,brief.openTaskChat&&
+      (thread=>linkedTender(r.id,'chat',thread).catch(e=>toast(e.message||String(e)))));
+  }
   function renderStudy(box,r,view,group){
-    if(!view.inline)box.append(chain(r));
+    if(!view.inline)box.append(chain(r),contributors(r));
     const placements=group&&!r.archived&&purchasePlacements(group.purchase,group,view);
     const controls=view.controls||el('div',{class:'props study-controls'});
     controls.replaceChildren();
@@ -823,7 +827,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     flow.connections(box,view.inline?{...r,personal_tasks:r.personal_tasks.filter(task=>task.key)}:r);
     if(!view.inline)boardFields.editor(box,'research',r.id);
   }
-  async function linkedTender(id){
+  async function linkedTender(id,tab='card',thread){
     const {items}=await call('research_board');
     const record=items.find(r=>r.id===id);
     if(!record)throw new Error('Не удалось найти связанный тендер');
@@ -833,7 +837,15 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     if(state.task===task&&taskPanel.classList.contains('shown')){
       if(dialog.open)dialog.close();
     }else await showResearchCard(record,task);
-    if(state.task===task)tabs.card();
+    if(state.task!==task)return;
+    if(tab==='purchases')tabs.showPurchases();
+    else if(tab==='chat'){
+      const chats=await brief.overview();
+      const chat=thread?chats.find(c=>c.thread===thread&&record.links.some(l=>l.task===c.task)):researchCrew(record,chats)[0];
+      if(state.task!==task)return;
+      if(!chat)throw new Error('Для этого тендера пока нет чата');
+      await brief.openTaskChat(task,chat);
+    }else tabs.card();
   }
   function tenderShortcut(r){
     const button=flow.act('Тендер № '+(r.number||r.id),()=>linkedTender(r.id),'item-parent');
@@ -978,7 +990,8 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
       const view={inline:true,controls:studyControls,current,refresh:refreshStudy,report:e=>toast(e.message)};
       const history=chain(research);
       history.open=!!studyChain.firstElementChild?.open;
-      studyChain.replaceChildren(history);
+      const people=contributors(research);
+      studyChain.replaceChildren(history,people);
       studyContent.replaceChildren();
       renderStudy(studyContent,research,view,group);
     }catch(e){
@@ -1071,7 +1084,7 @@ function installRadar({call,dialog,body,open,msg,catalog,brief,boardFields,initi
     remember(board.items);
     if(state.board)renderColumns();
   }
-  const team=installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveBoard:leave,inspect,
+  const team=installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveBoard:leave,inspect,openTender:linkedTender,
     refresh:()=>refreshLinks().catch(e=>toast(e.message)),phases});
   const tabs=brief.installTaskChat(taskPanel,task=>researchMap.byTask.get(task));
   catalog.setTenderSearch(async(query,kind)=>{

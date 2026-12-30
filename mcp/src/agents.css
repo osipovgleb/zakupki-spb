@@ -126,8 +126,12 @@
 .chat-control:is([data-kind=send],[data-kind=stop],[data-kind=done]){background:var(--text);color:var(--bg)}
 .chat-control:is([data-kind=send],[data-kind=stop],[data-kind=done]):enabled:hover{background:var(--text);color:var(--bg);opacity:.84}
 .chat-control:disabled{opacity:.35;cursor:default}
-.voice-caption{flex:1;color:var(--muted);font-size:13px}
-.voice-caption::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 8px;background:var(--danger)}
+.voice-caption{display:flex;align-items:center;gap:9px;flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.voice-meter{height:28px;display:flex;gap:2px;align-items:center;color:var(--danger,#ee5757)}
+.voice-meter i{display:block;width:3px;border-radius:3px;background:currentColor}
+.voice-time{min-width:3.5ch}
+@media(prefers-reduced-motion:no-preference){.voice-meter i{transition:height 82ms linear}}
+@media(max-width:620px){.voice-meter i:nth-child(-n+7){display:none}.voice-time{display:none}}
 @media(max-width:480px){
   .task-agent-chat{padding-inline:10px}
   .chat-bubble{padding-inline:6px;gap:2px}

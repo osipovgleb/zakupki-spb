@@ -15,47 +15,134 @@ bool kanzo_mic_permission(void) {
     }
 }
 
-// Access is serialized by the Rust session lock. No path or audio is exposed to the webview.
-static AVAudioRecorder *recorder;
+// AVFoundation delivers mono Float32 at the recognizer's rate. The delegate
+// only queues new samples, never runs the recognizer on the audio callback.
+@interface KanzoInput : NSObject <AVCaptureAudioDataOutputSampleBufferDelegate>
+@property(nonatomic,strong) AVCaptureSession *capture;
+@property(nonatomic,strong) NSMutableData *pending;
+@property(nonatomic) BOOL invalid;
+@end
 
-bool kanzo_mic_begin(unsigned int seconds) {
-    @autoreleasepool {
-        NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"kanzo-%@.caf", NSUUID.UUID.UUIDString]]];
-        NSDictionary *format = @{ AVFormatIDKey: @(kAudioFormatLinearPCM),
-            AVSampleRateKey: @16000, AVNumberOfChannelsKey: @1, AVLinearPCMBitDepthKey: @16 };
-        recorder = [[AVAudioRecorder alloc] initWithURL:url settings:format error:NULL];
-        if ([recorder recordForDuration:seconds]) return true;
-        recorder = nil;
-        [[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
-        return false;
+@implementation KanzoInput
+- (instancetype)init {
+    if ((self = [super init])) _pending = [NSMutableData data];
+    return self;
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)buffer
+       fromConnection:(AVCaptureConnection *)connection {
+    [self acceptSample:buffer];
+}
+
+- (void)acceptSample:(CMSampleBufferRef)buffer {
+    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(buffer);
+    const AudioStreamBasicDescription *format =
+        CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(buffer));
+    @synchronized(self) {
+        size_t bytes = block ? CMBlockBufferGetDataLength(block) : 0;
+        if (!format || format->mFormatID != kAudioFormatLinearPCM ||
+            !(format->mFormatFlags & kAudioFormatFlagIsFloat) ||
+            format->mSampleRate != 16000 || format->mChannelsPerFrame != 1 ||
+            format->mBytesPerFrame != sizeof(float) || bytes % sizeof(float) ||
+            bytes > 16000 * 120 * sizeof(float) - _pending.length) {
+            _invalid = YES;
+            return;
+        }
+        if (!bytes || _invalid) return;
+        NSUInteger offset = _pending.length;
+        [_pending increaseLengthBy:bytes];
+        if (CMBlockBufferCopyDataBytes(block, 0, bytes, (char *)_pending.mutableBytes + offset) != noErr)
+            _invalid = YES;
     }
 }
 
-// AVAudioFile converts to non-interleaved Float32. Also used by the offline test.
+- (int)read:(float *)out capacity:(unsigned int)capacity {
+    @synchronized(self) {
+        if (_invalid) return -1;
+        NSUInteger bytes = MIN(_pending.length, capacity * sizeof(float));
+        if (!bytes) return 0;
+        memcpy(out, _pending.bytes, bytes);
+        [_pending replaceBytesInRange:NSMakeRange(0, bytes) withBytes:NULL length:0];
+        return (int)(bytes / sizeof(float));
+    }
+}
+@end
+
+static NSDictionary *speechFormat(void) {
+    return @{AVFormatIDKey:@(kAudioFormatLinearPCM), AVSampleRateKey:@16000,
+        AVNumberOfChannelsKey:@1, AVLinearPCMBitDepthKey:@32, AVLinearPCMIsFloatKey:@YES,
+        AVLinearPCMIsBigEndianKey:@NO, AVLinearPCMIsNonInterleaved:@NO};
+}
+
+void *kanzo_mic_begin(void) {
+    @autoreleasepool {
+        AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+        if (!device) return NULL;
+        AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:NULL];
+        KanzoInput *mic = [KanzoInput new];
+        AVCaptureSession *capture = [AVCaptureSession new];
+        if (!input || ![capture canAddInput:input]) return NULL;
+        [capture addInput:input];
+        AVCaptureAudioDataOutput *output = [AVCaptureAudioDataOutput new];
+        output.audioSettings = speechFormat();
+        if (![capture canAddOutput:output]) return NULL;
+        [capture addOutput:output];
+        [output setSampleBufferDelegate:mic queue:dispatch_queue_create("ru.zakaz-spb.mic", DISPATCH_QUEUE_SERIAL)];
+        mic.capture = capture;
+        [capture startRunning];
+        if (!capture.isRunning) return NULL;
+        return (__bridge_retained void *)mic;
+    }
+}
+
+int kanzo_mic_read(void *handle, float *out, unsigned int capacity) {
+    @autoreleasepool {
+        return [(__bridge KanzoInput *)handle read:out capacity:capacity];
+    }
+}
+
+void kanzo_mic_end(void *handle) {
+    @autoreleasepool {
+        KanzoInput *mic = (__bridge_transfer KanzoInput *)handle;
+        [mic.capture stopRunning];
+        for (AVCaptureAudioDataOutput *output in mic.capture.outputs)
+            [output setSampleBufferDelegate:nil queue:NULL];
+        mic.capture = nil;
+    }
+}
+
+// The offline test exercises the same conversion, delegate and incremental reads.
 int kanzo_read_pcm(const char *path, float *out, unsigned int capacity) {
     @autoreleasepool {
         NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
-        AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:NULL];
-        if (!file || file.processingFormat.channelCount != 1 || file.processingFormat.sampleRate != 16000) return -1;
-        if (file.length <= 0) return 0;
-        AVAudioFrameCount count = (AVAudioFrameCount)MIN(file.length, capacity);
-        AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:count];
-        if (!buffer || ![file readIntoBuffer:buffer frameCount:count error:NULL] || !buffer.floatChannelData) return -1;
-        memcpy(out, buffer.floatChannelData[0], buffer.frameLength * sizeof(float));
-        return (int)buffer.frameLength;
-    }
-}
-
-int kanzo_mic_end(float *out, unsigned int capacity) {
-    @autoreleasepool {
-        AVAudioRecorder *current = recorder;
-        recorder = nil;
-        if (!current) return -1;
-        [current stop];
-        NSURL *url = current.url;
-        int count = out ? kanzo_read_pcm(url.fileSystemRepresentation, out, capacity) : 0;
-        [[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
-        return count;
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+        __block AVAssetTrack *track = nil;
+        dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+        [asset loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *error) {
+            if (!error) track = tracks.firstObject;
+            dispatch_semaphore_signal(ready);
+        }];
+        if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC))) return -1;
+        if (!track) return -1;
+        AVAssetReader *reader = [AVAssetReader assetReaderWithAsset:asset error:NULL];
+        AVAssetReaderTrackOutput *output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:speechFormat()];
+        if (![reader canAddOutput:output]) return -1;
+        [reader addOutput:output];
+        if (![reader startReading]) return -1;
+        KanzoInput *mic = [KanzoInput new];
+        CMSampleBufferRef sample;
+        while ((sample = [output copyNextSampleBuffer])) {
+            [mic acceptSample:sample];
+            CFRelease(sample);
+        }
+        if (reader.status != AVAssetReaderStatusCompleted) return -1;
+        unsigned int size = 0;
+        while (size < capacity) {
+            int n = [mic read:out + size capacity:MIN(960, capacity - size)];
+            if (n < 0) return -1;
+            if (!n) break;
+            size += n;
+        }
+        return (int)size;
     }
 }

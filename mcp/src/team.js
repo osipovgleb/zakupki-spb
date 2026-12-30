@@ -23,7 +23,7 @@ function matchingNotes(r,notes){
       n.state!=='done'&&parts(n.text).some(w=>terms.has(w));
   }).sort((a,b)=>Number(notePurchases(b).length>0)-Number(notePurchases(a).length>0));
 }
-function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveBoard,inspect,refresh,phases}){
+function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveBoard,inspect,openTender,refresh,phases}){
   const personal=brief.personal,models=agentPortraits({open,body,dialog,msg}),main=$('main');
   brief.portrait=models.portrait;
   const editor=!!globalThis.__TAURI__?.core?.invoke||!document.querySelector('meta[name=zakaz-desktop]');
@@ -193,8 +193,9 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     const data=Object.fromEntries(Object.entries(n).filter(([k])=>noteFields.has(k)));
     data.purchases=notePurchases(n).map(({id})=>({id}));
     const result=await personal('note_save',data);
-    const updated={...data,...result,updated_at:new Date().toISOString()};
     const previous=notes.find(note=>note.note===result.note);
+    const context=previous?.tender_id&&data.purchases.some(p=>p.id===previous.tender_id)?previous:{};
+    const updated={...context,...data,...result,updated_at:new Date().toISOString()};
     notes=previous?.state===data.state
       ?notes.map(note=>note.note===result.note?updated:note)
       :[updated,...notes.filter(note=>note.note!==result.note)];
@@ -220,10 +221,10 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     const board=state.board,project=state.project;
     const words=filterQuery().trim().toLowerCase().replace(/ё/g,'е').replace(/№\s*(?=\d)/g,'').split(/\s+/);
     const tasks=notes.filter(note=>{
-      const haystack=[note.text,...notePurchases(note).flatMap(l=>[l.id,purchases.find(p=>p.id===l.id)?.title,...(brief.parentTerms?.(l.id)||[])])].join(' ').toLowerCase().replace(/ё/g,'е');
+      const haystack=[note.text,note.reason,note.actor?.name,...notePurchases(note).flatMap(l=>[l.id,purchases.find(p=>p.id===l.id)?.title,...(brief.parentTerms?.(l.id)||[])])].join(' ').toLowerCase().replace(/ё/g,'е');
       return words.every(word=>haystack.includes(word.replace(/^№(?=\d)/,'')));
     })
-      .map(note=>({id:-note.note,project:noteProject,status:note.archived?"archive":noteStatuses[note.state],title:note.text,
+      .map(note=>({id:-note.note,project:noteProject,status:note.archived?"archive":noteStatuses[note.state],title:taskHeadline(note),
         tags:[],human:false,created_at:String(note.note).padStart(20,'0'),updated_at:note.updated_at||''}));
     state.project=noteProject;
     state.board={...board,statuses:Object.values(noteStatuses),hidden_properties:['human'],done_hidden:0,tasks,
@@ -314,7 +315,9 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     node.classList.toggle('open',openedNote===n.note);
     node.querySelector('.num')?.remove();
     node.querySelector(':scope > .status-icon')?.replaceWith(noteStatusIcon(task.status));
-    if(n.priority==='high')node.append(muted('Высокий приоритет'));
+    if(n.reason)node.append(el('p',{class:'note-reason'},n.reason));
+    if(n.actor?.name)node.append(el('div',{class:'study-who'},models.portrait(n.actor.name),muted(n.actor.name)));
+    if(n.priority==='high'&&!n.archived)node.append(muted('Высокий приоритет'));
     if(n.archived){
       node.draggable=editor&&!!n.manual_archive;
       if(!n.manual_archive)node.append(muted('В архиве вместе с тендером'));
@@ -341,7 +344,12 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       const item=purchases.find(purchase=>teamKey(purchase)===teamKey(link));
       if(!item||attached.has(item.source_key))continue;
       attached.add(item.source_key);
-      const control=button(item.title,e=>{e.stopPropagation();inspect(item);},'tag url note-purchase');
+      const parent=n.tender_id===item.id;
+      const control=button(parent?'Тендер № '+item.id:item.title,e=>{
+        e.stopPropagation();
+        if(parent)openTender(item.id).catch(warning);else inspect(item);
+      },'tag url note-purchase');
+      control.title=item.title;
       control.prepend(icon('url'));
       linkButtons.push(control);
     }
@@ -356,7 +364,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
   openTask=(id,...args)=>{
     if(id>=0||active!=='notes'){closeNote();return boardOpen(id,...args);}
     const note=notes.find(row=>row.note===-id);
-    if(note&&(editor||note.archived)){clearSelection();editNote(note);}
+    if(note&&(editor||note.archived||note.task_key&&note.tender_id)){clearSelection();editNote(note);}
     return Promise.resolve();
   };
   loadBoard=(...args)=>{
@@ -405,6 +413,12 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
     cardPanel.classList.add('shown','note-drawer');
     cardPanel.setAttribute('aria-hidden','false');
     restoreNote.hidden=!(editor&&n.archived&&n.manual_archive);
+    const context=n.tender_id&&n.task_key?taskContext(n,{call,brief,openTender,warning}):null;
+    if((n.archived||!editor)&&context){
+      noteDrawer.replaceChildren(context);
+      noteDrawer.scrollTop=0;
+      return;
+    }
     if(n.archived){
       noteDrawer.replaceChildren(muted(n.manual_archive?'В архиве':'В архиве вместе с тендером'),
         el('p',{class:'archived-note-text'},n.text));
@@ -438,7 +452,8 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
         const purchase=purchases.find(row=>teamKey(row)===key);
         if(purchase)sources.add(purchase.source_key);
         const title=purchase?.title||'Закупка '+item.id;
-        linked.append(row(el('span',{},title),button('Удалить связь',()=>{
+        const target=button(title,()=>item.id===n.tender_id?openTender(item.id).catch(warning):inspect(item),'team-link note-target');
+        linked.append(row(target,button('Удалить связь',()=>{
           attached.delete(key);
           renderLinks();
         },'team-link')));
@@ -481,10 +496,13 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,boardFields,leaveB
       }catch(err){status.textContent=message(err);}finally{save.disabled=false;}
     };
     const custom=el('div',{});
-    noteDrawer.replaceChildren(form,custom);
+    if(context){
+      const edit=el('details',{class:'note-edit'},el('summary',{},'Изменить задачу и связи'),form,custom);
+      noteDrawer.replaceChildren(context,edit);
+    }else noteDrawer.replaceChildren(form,custom);
     noteDrawer.scrollTop=0;
     if(n.note)boardFields.editor(custom,'notes',n.note);
-    text.focus({preventScroll:true});
+    if(!context)text.focus({preventScroll:true});
   }
   function tenderNotes(pane,r){
     const list=el('div',{class:'tender-notes'});

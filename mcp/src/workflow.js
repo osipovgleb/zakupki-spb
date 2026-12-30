@@ -227,7 +227,7 @@ function installLifecycle({call,brief,pane,button,actions,label,select,dialog,ms
     }
     if(r.personal_tasks.length)box.append(el('h4',{},'Мои задачи · '+r.personal_tasks.length));
     for(const task of r.personal_tasks){
-      box.append(catalogResult(icon('human'),task.text,[task.priority==='high'?'Важно':'',task.reminder?.replace('T',' '),task.blocking&&task.state!=='done'?'Нужен ответ':''].filter(Boolean).join(' · '),
+      box.append(catalogResult(icon('human'),taskHeadline(task),[task.priority==='high'?'Важно':'',task.reminder?.replace('T',' '),task.blocking&&task.state!=='done'?'Нужен ответ':''].filter(Boolean).join(' · '),
         (task.archived?'Архив · ':'')+personalStates[task.original_state],()=>openPersonal(task.note)));
     }
     if(!r.archived)box.append(actions(act('Добавить задачу',()=>addTask(r))));
