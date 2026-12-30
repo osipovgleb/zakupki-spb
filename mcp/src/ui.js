@@ -3,6 +3,7 @@
   "use strict";
   // Network notifications are unavailable on this internal board.
   offered = true;
+  const initial=!location.hash&&!location.search;
   const byId = id => document.getElementById(id);
   const node = (tag, text) => {
     const el = document.createElement(tag);
@@ -206,6 +207,11 @@
   }
   byId('invoke-agent').onclick=()=>{if(state.task)brief(state.task);};
   byId('codex-help').onclick=()=>brief(null);
+  installRadar({call,dialog,body,open,msg,catalog,initial,brief:options=>{
+    if(typeof installAgents==='function')return brief(options);
+    brief(options.task);
+    const text=byId('brief-text');text.value=options.draft;text.dispatchEvent(new Event('input'));
+  }});
   refresh().catch(e=>toast(e.message));
   updateLink().catch(e=>toast(e.message));
 })();

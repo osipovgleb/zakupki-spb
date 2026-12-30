@@ -79,6 +79,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink}) {
     if(state.task)closeTask();
     active=kind;listing++;
     catalog.hidden=false;
+    main.dispatchEvent(new Event('enter-catalog'));
     main.classList.add('show-catalog');
     document.documentElement.classList.add('in-catalog');
     for(const [k,b] of Object.entries(sideButtons))b.setAttribute('aria-current',k===kind?'page':'false');

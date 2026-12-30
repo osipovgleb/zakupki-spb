@@ -18,7 +18,13 @@ pub fn router(g: Gateway) -> Router {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    concat!(include_str!("catalog.js"), "\n", include_str!("ui.js")),
+                    concat!(
+                        include_str!("radar.js"),
+                        "\n",
+                        include_str!("catalog.js"),
+                        "\n",
+                        include_str!("ui.js")
+                    ),
                 )
             }),
         )
@@ -27,7 +33,13 @@ pub fn router(g: Gateway) -> Router {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/css")],
-                    concat!(include_str!("ui.css"), "\n", include_str!("catalog.css")),
+                    concat!(
+                        include_str!("radar.css"),
+                        "\n",
+                        include_str!("ui.css"),
+                        "\n",
+                        include_str!("catalog.css")
+                    ),
                 )
             }),
         )
