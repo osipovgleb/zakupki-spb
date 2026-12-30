@@ -101,12 +101,13 @@ function tenderPlan(items,{inspect,remove,link,stageTitle,missing,onFilter}){
       const offer=purchaseSource(item).offer;
       const seller=offer&&link((p.supplier||'Источник')+' ↗',offer);
       const qty=[p.quantity,p.unit].filter(Boolean).join(' ');
+      const noPrice=item.price_kopecks==null&&p.unit_kopecks==null;
       const price=value=>value==null?'—':purchaseMoney(value);
-      const line=el('div',{class:'plan-row'},el('div',{},title,
+      const line=el('div',{class:'plan-row'+(noPrice?' plan-unpriced':'')},el('div',{},title,
         status&&status!=='План'?el('small',{},status):null),
         el('span',{class:'plan-qty'},qty||'—'),
-        el('span',{class:'plan-money'},price(p.unit_kopecks)),
-        el('span',{class:'plan-money plan-sum'},price(item.price_kopecks)),
+        el('span',{class:'plan-money'},noPrice?'Без цены':price(p.unit_kopecks)),
+        el('span',{class:'plan-money plan-sum'},noPrice?'':price(item.price_kopecks)),
         el('span',{class:'plan-seller'},seller||p.supplier||''),!item.plan&&remove?remove(item):null);
       line.onclick=e=>{if(!e.target.closest('a,button')&&!window.getSelection()?.toString())inspect(item);};
       table.append(line);
@@ -119,8 +120,10 @@ function tenderPlan(items,{inspect,remove,link,stageTitle,missing,onFilter}){
 }
 
 function briefLine(text,limit=170){
-  const clean=(text||'').replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/gu,'$1')
-    .replace(/https?:\/\/\S+/gu,'').replace(/\*\*|^#+\s*/gu,'').trim().split('\n',1)[0];
+  const plain=(text||'').replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/gu,'$1')
+    .replace(/https?:\/\/\S+/gu,'').replace(/\*\*|^#+\s*/gu,'').trim();
+  // Older progress updates often start with the date already shown in the heading.
+  const clean=plain.replace(/^\d{2}\.\d{2}\.\d{4}(?:\.|, задача №\d+\.)\s+(?=\S)/u,'').split('\n',1)[0];
   const first=clean.match(/^.{10,}?[.!?](?=\s+[А-ЯЁA-Z]|$)/u)?.[0]||clean;
   return first.length<=limit?first:first.slice(0,limit-1).replace(/\s+\S*$/u,'')+'…';
 }

@@ -42,6 +42,7 @@ test('plan orders numeric specification lines, keeps exact totals, and opens a r
   all(node,'button')[0].onclick();
   const rows=all(node,'button').filter(b=>b.class==='plan-title');
   assert.equal(rows.length,1);
+  assert.ok(all(node,'span').some(n=>n.children[0]==='Без цены'));
   rows[0].onclick();
   assert.equal(opened,items[0]);
 });
@@ -60,6 +61,14 @@ test('source documents use the registry ID, download from this app and retain or
   assert.deepEqual(all(node,'a').map(a=>a.href),['http://127.0.0.1:12345/registry/files/11','https://example.org/1','https://example.org/2']);
   await all(node,'button')[0].onclick();
   assert.deepEqual(calls[1],['detail_refresh','867825']);
+});
+
+test('journal previews show a result even when a date or a task number starts the note',()=>{
+  assert.equal(ctx.briefLine('30.12.2026. Сверены цены. Подробности.'),'Сверены цены.');
+  assert.equal(ctx.briefLine('30.12.2026, задача №37. В реестре пять предложений.'),'В реестре пять предложений.');
+  assert.equal(ctx.briefLine('До 30.12.2026 нужно ответить.'),'До 30.12.2026 нужно ответить.');
+  assert.equal(ctx.briefLine('30.12.2026 до 14:00'), '30.12.2026 до 14:00');
+  assert.equal(ctx.briefLine('30.12.2026.'),'30.12.2026.');
 });
 
 test('registry links stop before punctuation and line breaks, formatted links and literals stay intact',()=>{

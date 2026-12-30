@@ -62,7 +62,7 @@
 .plan-title small{display:inline}
 .plan-title:hover{color:var(--link)}
 .plan-sum{font-weight:550}
-.plan-seller:empty::before{content:'—'}
+.plan-unpriced>.plan-money{font-size:12px;font-weight:400;color:var(--muted)}
 .plan-remove{padding:1px}
 @container (max-width:680px){
   .plan-row{grid-template-columns:minmax(0,1fr) 76px 94px 100px 18px;gap:4px 8px}
@@ -79,6 +79,8 @@
   .plan-row>.plan-sum{grid-column:3}
   .plan-row .plan-seller{grid-row:3}
   .plan-row .plan-sum::before{content:'= '}
-  .plan-row .plan-qty::after{content:' ×'}
+  .plan-row:not(.plan-unpriced) .plan-qty::after{content:' ×'}
+  .plan-unpriced>.plan-money{grid-column:2/4}
+  .plan-unpriced>.plan-sum{display:none}
   .plan-row.plan-heading{display:none}
 }
