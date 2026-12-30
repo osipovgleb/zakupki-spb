@@ -504,3 +504,65 @@ fn initial_start_error_is_visible_until_the_agent_retries() {
     assert_eq!(r["events"][0]["kind"], "working");
     assert_eq!(r["events"][1]["kind"], "error");
 }
+
+#[test]
+fn agent_can_reprice_a_specified_item_without_losing_owner_requirements() {
+    let mut db = db();
+    study(&mut db, "123");
+    let mut input = line();
+    input["parameters"] =
+        json!([{"name":"Формат","value":"А4"},{"name":"Плотность","value":"80 г/м²"}]);
+    input["spec_url"] = json!("https://example.org/spec");
+    input["unit_kopecks"] = Value::Null;
+    let first = handle(&mut db, "tender_item", input.clone()).unwrap();
+    assert!(first["price_kopecks"].is_null());
+    let mut offer = line();
+    offer["revision"] = first["revision"].clone();
+    offer["supplier"] = json!("Бумажник");
+    offer["url"] = json!("https://example.org/product");
+    let updated = handle_from(&mut db, "tender_item", offer, "mcp").unwrap();
+    assert_eq!(updated["id"], first["id"]);
+    let all = get(&mut db);
+    let item = &all["related_purchases"][0];
+    assert_eq!(all["related_purchases"].as_array().unwrap().len(), 1);
+    assert_eq!(item["plan"]["parameters"], input["parameters"]);
+    assert_eq!(item["plan"]["spec_url"], input["spec_url"]);
+    assert_eq!(item["url"], "https://example.org/product");
+    assert_eq!(item["price_kopecks"], 2500);
+    let found = handle(
+        &mut db,
+        "workspace_search",
+        json!({"profile":"office","query":"бумажник плотность 80","kind":"purchases"}),
+    )
+    .unwrap();
+    assert_eq!(found["purchases"]["items"][0]["id"], first["id"]);
+    input["revision"] = updated["revision"].clone();
+    input["parameters"][0]["value"] = json!("  ");
+    assert!(handle(&mut db, "tender_item", input.clone()).is_err());
+    input["parameters"] = json!([]);
+    input["spec_url"] = Value::Null;
+    let cleared = handle(&mut db, "tender_item", input).unwrap();
+    assert_eq!(cleared["plan"]["parameters"], json!([]));
+    assert!(cleared["plan"]["spec_url"].is_null());
+}
+
+#[test]
+fn independent_purchase_uses_the_same_quantity_rounding_as_the_plan() {
+    let mut db = db();
+    let mut input = card();
+    input["stage"] = json!("planned");
+    input["price_kopecks"] = json!(1000);
+    input["product"] = json!({"quantity":"1,5","unit":"кг","unit_kopecks":101,
+        "supplier":"Поставщик","parameters":[{"name":"Цвет","value":"Белый"}]});
+    let saved = handle(&mut db, "card_save", input).unwrap();
+    assert_eq!(saved["price_kopecks"], 152);
+    let found = handle(
+        &mut db,
+        "workspace_search",
+        json!({"profile":"office","query":"белый поставщик","kind":"purchases"}),
+    )
+    .unwrap();
+    let item = &found["purchases"]["items"][0];
+    assert_eq!(item["product"]["unit_kopecks"], 101);
+    assert_eq!(item["price_kopecks"], 152);
+}

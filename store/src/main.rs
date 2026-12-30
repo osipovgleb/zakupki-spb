@@ -395,7 +395,22 @@ fn handle_from(
         }
         "card_history" => repo.card_history(decode!(CardKey)),
         "card_save" => {
-            let c = decode!(Card);
+            let mut c = decode!(Card);
+            if let Some(product) = &c.product {
+                ensure!(
+                    product.unit.as_deref().is_none_or(|v| required(v, 40)),
+                    bad("Проверьте единицу измерения")
+                );
+                let total = workflow::product_cost(
+                    product.quantity.as_deref(),
+                    product.unit_kopecks,
+                    product.parameters.as_deref(),
+                    product.supplier.as_deref(),
+                )?;
+                if product.unit_kopecks.is_some() {
+                    c.price_kopecks = total;
+                }
+            }
             ensure!(
                 required(&c.title, 500)
                     && (valid_url(&c.url) || (c.url.is_empty() && c.id.starts_with("manual-")))

@@ -64,7 +64,7 @@ pub fn groups(db: &Connection, v: Value) -> Result<Value> {
             'title',json_extract(c.body,'$.title'),
             'url',json_extract(c.body,'$.url'),'stage',c.stage,
             'decision',json_extract(c.body,'$.decision'),
-            'plan',json_extract(c.body,'$.plan'),'price_kopecks',json_extract(c.body,'$.price_kopecks'),
+            'product',json_extract(c.body,'$.product'),'plan',json_extract(c.body,'$.plan'),'price_kopecks',json_extract(c.body,'$.price_kopecks'),
             'delivery_date',json_extract(c.body,'$.delivery_date'),
             'result',json_extract(c.body,'$.result'))
            FROM purchase_identities i JOIN cards c ON c.profile=i.profile AND c.purchase=i.purchase AND c.revision=(

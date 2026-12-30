@@ -20,7 +20,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
   const art=kind=>icon('catalog-'+kind);
   const btn=(label,onclick,cls='btn')=>el('button',{type:'button',class:cls,onclick},label);
   const docs=globalThis.ZakazDocuments;
-  const money=n=>n==null ? '' : (n/100).toLocaleString('ru-RU',{style:'currency',currency:'RUB'});
+  const money=n=>n==null?'':purchaseMoney(n);
   const date=s=>s ? globalThis.ZakazLocale.fullTime(s) : '';
   const keyOf=row=>({id:row.id});
   const warning=e=>msg(e.message || String(e));
@@ -99,8 +99,11 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
     if(kind==='prices')return [item.name,item.sku+' · '+item.as_of,money(item.unit_kopecks)+' / '+item.unit];
     if(kind==='contracts')return [item.filename||item.title,[item.filename&&item.title,ref,item.summary].filter(Boolean).join(' · '),
       item.kind&&item.kind!=='other'?docs.kinds[item.kind]:stages[item.stage]];
+    if(item.plan||item.product)return [item.title,[purchaseSummary(item),item.plan?.tender&&'Тендер № '+item.plan.tender,
+      item.delivery_date&&'Доставка '+item.delivery_date.split('-').reverse().join('.')].filter(Boolean).join(' · '),
+      item.plan?orderStates[item.plan.status]:stages[item.stage]];
     return [item.title,[item.id&&!item.id.startsWith('manual-')?ref:'',item.price_kopecks!=null?money(item.price_kopecks):'',
-      item.delivery_date&&'Доставка '+item.delivery_date.split('-').reverse().join('.'),item.plan?.tender&&'Тендер № '+item.plan.tender,item.decision||item.summary].filter(Boolean).join(' · '),item.plan?orderStates[item.plan.status]:stages[item.stage]];
+      item.delivery_date&&'Доставка '+item.delivery_date.split('-').reverse().join('.'),item.decision||item.summary].filter(Boolean).join(' · '),stages[item.stage]];
   }
   function resultRow(kind,item,onclick){
     const [name,detail,meta]=summaryFor(kind,item);
@@ -276,6 +279,7 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
         stage.replaceChildren(new Option(stages[card.stage],card.stage));
       }
       const manual=standalone||card.id?.startsWith('manual-');
+      const product=!tender&&(manual||card.product||record&&['planned','executing','completed'].includes(card.stage))?purchaseFields(card,true):null;
       const url=input('url',card.url,{type:'url',required:!manual,placeholder:'Ссылка на товар или закупку'});
       const id=input('id',card.id||(standalone?'manual-'+crypto.randomUUID():''),{maxlength:80,readonly:!!record,placeholder:'Номер или короткий код'});
       const idField=field(tender?'Идентификатор тендера':'Идентификатор закупки',id);
@@ -300,8 +304,8 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
       note.oninput=()=>fit(note);
       const form=el('form',{},
         field('Название',input('title',card.title,{required:true,maxlength:500,placeholder:'Что закупают'})),
-        field('Ссылка',url),idField,
-        line(field('Цена, ₽',input('price',amount(card.price_kopecks),{inputmode:'decimal'})),
+        product?product.fields:field('Ссылка',url),idField,
+        line(product?null:field('Цена, ₽',input('price',amount(card.price_kopecks),{inputmode:'decimal'})),
              field('Дата доставки',input('delivery_date',card.delivery_date||'',{type:'date'}))),
         field(manual?'Статус закупки':'Статус тендера',stage),
         field(manual?'Заметка':'Решение об участии',note),
@@ -326,14 +330,14 @@ function installCatalog({call, dialog, body, open, msg, updateLink, filePicker, 
       }
       let revision=card.revision;
       bindSave(pane,form,async data=>{
-        const saved=await call('purchase_save',{...savedFacts,...data,revision});
+        const saved=await call('purchase_save',{...savedFacts,...data,...product?.read(),revision});
         revision=saved.revision;
         if(!current(pane))return;
         if(onSaved){await onSaved(saved);await loadBoard();return;}
         dialog.close();toast(tender?'Тендер сохранён':'Закупка сохранена');
         await purchaseSaved?.(saved,record?.task);
         await loadBoard();await list();
-        if(!record&&saved.task)await openTask(saved.task);
+        if(!record&&saved.task)await (saved.product&&openPurchase?openPurchase(saved):openTask(saved.task));
         if(state.task)await updateLink();
       });
       if(!record)focus(form.elements.namedItem('title'));

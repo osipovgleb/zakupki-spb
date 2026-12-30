@@ -1,14 +1,29 @@
 use super::*;
 
-fn cost(item: &TenderItem) -> Result<Option<u64>> {
+pub(crate) fn product_cost(
+    quantity: Option<&str>,
+    unit_price: Option<u64>,
+    parameters: Option<&[ItemParameter]>,
+    supplier: Option<&str>,
+) -> Result<Option<u64>> {
+    ensure!(
+        parameters.is_none_or(|rows| rows.len() <= 64
+            && rows
+                .iter()
+                .all(|row| required(&row.name, 80) && required(&row.value, 500))),
+        bad("У каждого параметра должны быть название и значение. Допустимо до 64 параметров.")
+    );
+    ensure!(
+        supplier.is_none_or(|s| s.chars().count() <= 300),
+        bad("Слишком длинное название поставщика")
+    );
     let invalid =
         || bad("Укажите положительное количество с точностью до 6 знаков и цену в копейках");
     ensure!(
-        item.unit_kopecks
-            .is_none_or(|n| n > 0 && n <= 9_000_000_000_000_000),
+        unit_price.is_none_or(|n| n > 0 && n <= 9_000_000_000_000_000),
         invalid()
     );
-    let Some(q) = &item.quantity else {
+    let Some(q) = quantity else {
         return Ok(None);
     };
     let raw = q.trim().replace(',', ".");
@@ -23,7 +38,7 @@ fn cost(item: &TenderItem) -> Result<Option<u64>> {
     );
     let units = format!("{a}{b}").parse::<u128>().map_err(|_| invalid())?;
     ensure!(units > 0, invalid());
-    let Some(price) = item.unit_kopecks else {
+    let Some(price) = unit_price else {
         return Ok(None);
     };
     let scale = 10u128.pow(b.len() as u32);
@@ -95,10 +110,7 @@ pub(super) fn save(
         valid_key(&item.line)
             && required(&item.title, 500)
             && required(&item.unit, 40)
-            && item
-                .supplier
-                .as_ref()
-                .is_none_or(|s| s.chars().count() <= 300)
+            && item.spec_url.as_deref().is_none_or(valid_url)
             && item.url.as_deref().is_none_or(valid_url)
             && item.delivery_date.as_ref().is_none_or(
                 |s| s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
@@ -108,7 +120,12 @@ pub(super) fn save(
                 .all(|s| s.as_ref().is_none_or(|v| v.chars().count() <= 4000)),
         bad("Проверьте ключ позиции, название, единицу, дату и ссылку")
     );
-    let price = cost(&item)?;
+    let price = product_cost(
+        item.quantity.as_deref(),
+        item.unit_kopecks,
+        item.parameters.as_deref(),
+        item.supplier.as_deref(),
+    )?;
     let rows = lines(db, p, id)?;
     let old = rows.iter().find(|c| c["plan"]["line"] == item.line);
     let child = if let Some(c) = old {
@@ -126,11 +143,28 @@ pub(super) fn save(
     if old.is_some() {
         active(db, p, &child)?;
     }
+    // Older agents submit neither structured requirements nor their source.
+    // A form edit always includes parameters (even []), so it can clear both.
+    let spec_url = item.spec_url.as_deref().or_else(|| {
+        if item.parameters.is_some() {
+            return None;
+        }
+        old.and_then(|c| c["plan"]["spec_url"].as_str())
+    });
+    let parameters = item
+        .parameters
+        .as_ref()
+        .map(|rows| json!(rows))
+        .or_else(|| {
+            old.and_then(|c| c["plan"]["parameters"].as_array())
+                .map(|rows| json!(rows))
+        })
+        .unwrap_or_else(|| json!([]));
     let card = json!({"profile":p,"id":child,"title":item.title,"revision":item.revision,
       "url":item.url.as_deref().unwrap_or_default(),"price_kopecks":price,"delivery_date":item.delivery_date,
       "stage":"planned","decision":item.details.as_deref().unwrap_or_default(),"decision_url":null,"result":null,
       "plan":{"tender":id,"line":item.line,"quantity":item.quantity,"unit":item.unit,"unit_kopecks":item.unit_kopecks,
-         "supplier":item.supplier,"alternatives":item.alternatives,"status":"planned"}});
+         "supplier":item.supplier,"parameters":parameters,"spec_url":spec_url,"alternatives":item.alternatives,"status":"planned"}});
     let saved = write(db, p, &child, card)?;
     db.execute(
         "INSERT OR IGNORE INTO research_links(profile,purchase,related) VALUES(?1,?2,?3)",

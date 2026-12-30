@@ -289,7 +289,10 @@ pub struct Card {
     pub title: String,
     /// Original public HTTP(S) link. Never fetched automatically.
     pub url: String,
-    /// Purchase price or quoted cost in kopecks, independent of the tender budget.
+    /// Structured details for an independent purchase. Use tender_item for a tender line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<workflow::Product>,
+    /// Total purchase price. Computed from product.quantity and product.unit_kopecks when provided.
     pub price_kopecks: Option<u64>,
     /// Expected delivery date, YYYY-MM-DD.
     pub delivery_date: Option<String>,

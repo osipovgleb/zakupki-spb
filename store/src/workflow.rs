@@ -9,6 +9,7 @@ mod archive;
 pub use archive::archive;
 mod items;
 mod tasks;
+pub(crate) use items::product_cost;
 pub use items::{decorate, validate_estimate};
 
 pub fn active(db: &Connection, profile: &str, id: &str) -> Result<()> {

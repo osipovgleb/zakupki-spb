@@ -21,7 +21,7 @@ const LATEST: &str = "
         WHERE n.profile=c.profile AND n.purchase=c.purchase)";
 const FIELDS: &str = "
     'profile',c.profile,'id',c.purchase,'task',l.task,'source_key',i.source_key,
-    'plan',json_extract(c.body,'$.plan'),'title',json_extract(c.body,'$.title'),'url',json_extract(c.body,'$.url'),'stage',c.stage,
+    'product',json_extract(c.body,'$.product'),'plan',json_extract(c.body,'$.plan'),'title',json_extract(c.body,'$.title'),'url',json_extract(c.body,'$.url'),'stage',c.stage,
     'decision',json_extract(c.body,'$.decision'),'decision_url',json_extract(c.body,'$.decision_url'),
     'summary',json_extract(c.body,'$.result.summary'),'evidence_url',json_extract(c.body,'$.result.evidence_url'),
     'price_kopecks',json_extract(c.body,'$.price_kopecks'),'delivery_date',json_extract(c.body,'$.delivery_date')";
@@ -90,6 +90,24 @@ fn group(
             for value in item.as_object().unwrap().values().filter_map(Value::as_str) {
                 text.push(' ');
                 text.push_str(value);
+            }
+            for key in ["product", "plan"] {
+                if let Some(product) = item[key].as_object() {
+                    for field in ["supplier", "unit", "quantity", "tender"] {
+                        if let Some(s) = product.get(field).and_then(Value::as_str) {
+                            text.push(' ');
+                            text.push_str(s);
+                        }
+                    }
+                    if let Some(params) = product.get("parameters").and_then(Value::as_array) {
+                        for param in params {
+                            for field in ["name", "value"] {
+                                text.push(' ');
+                                text.push_str(param[field].as_str().unwrap_or_default());
+                            }
+                        }
+                    }
+                }
             }
             let text = folded(&text);
             if !words.iter().all(|word| text.contains(word)) {

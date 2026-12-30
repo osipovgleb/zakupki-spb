@@ -49,3 +49,26 @@
 .flow-chain .history-entry p{margin:3px 0;white-space:pre-wrap}
 .flow-chain .history-entry small{display:block;color:var(--muted)}
 #columns .flow-archived .roi-chip{display:inline-block;margin-top:8px}
+
+/* Keep the purchase overview short. Requirements and the quote have separate sources. */
+#purchase-dialog .item-parent{display:inline-flex;gap:6px;align-items:center;padding:4px 0;color:var(--link);font-size:13px;border:0;background:none;cursor:pointer}
+#purchase-dialog .item-parent:hover{text-decoration:underline}
+.item-heading{display:flex;align-items:baseline;gap:12px;justify-content:space-between;margin:8px 0 14px}
+.item-heading h3{margin:0}
+.item-heading span{color:var(--muted);background:var(--field);border-radius:12px;padding:3px 9px;font-size:12px;white-space:nowrap}
+.item-detail dl,.item-detail dd{margin:0;overflow-wrap:anywhere}
+.item-detail dt,.item-param-title{color:var(--muted);font-size:13px}
+.item-cost{display:grid;grid-template-columns:auto auto auto;gap:12px;padding:13px 14px;background:var(--field);border-radius:14px}
+.item-cost dd{font-size:15px;font-variant-numeric:tabular-nums;padding-top:4px}
+.item-cost>div:last-child dd{font-weight:600}
+.item-info{display:grid;grid-template-columns:minmax(116px,35%) minmax(0,1fr);gap:9px 16px;padding:16px 0;border-bottom:1px solid var(--border)}
+.item-info a{font-size:14px}
+.item-notes{white-space:pre-wrap;overflow-wrap:anywhere}
+.item-param-title,.item-param{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.item-param-title{margin:8px 0}
+.item-param-title .item-add{font-size:12px;padding:5px 10px}
+.item-param{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) auto;margin:6px 0}
+.item-fields .flow-pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.item-fields input.field{width:100%;min-width:0}
+.item-fields input[readonly]{color:var(--muted)}
+@media(max-width:460px){.item-cost{grid-template-columns:1fr 1fr}.item-cost>div:last-child{grid-column:span 2}}

@@ -1,6 +1,25 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ItemParameter {
+    /// A single property, e.g. "Объём" or "Длина кабеля".
+    pub name: String,
+    /// Include units, limits and tolerances, e.g. "от 1,5 до 2 м".
+    pub value: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Product {
+    pub parameters: Option<Vec<ItemParameter>>,
+    pub quantity: Option<String>,
+    pub unit: Option<String>,
+    pub unit_kopecks: Option<u64>,
+    pub supplier: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TenderItem {
@@ -10,15 +29,21 @@ pub struct TenderItem {
     pub line: String,
     /// Revision of this line from related_purchases. Zero creates.
     pub revision: u32,
+    /// Short product or service name. Put each technical requirement in parameters.
     pub title: String,
+    /// One name/value per requirement in the tender specification.
+    pub parameters: Option<Vec<ItemParameter>>,
+    /// Public source of the requirements, distinct from the supplier's offer.
+    pub spec_url: Option<String>,
     /// Positive decimal, up to six fractional digits. Omit for unknown volume.
     pub quantity: Option<String>,
     pub unit: String,
     pub unit_kopecks: Option<u64>,
     pub supplier: Option<String>,
+    /// Direct supplier offer for this item. Never the tender notice.
     pub url: Option<String>,
     pub delivery_date: Option<String>,
-    /// Specifications, date of quote, assumptions and source.
+    /// Quote date, assumptions and notes not covered by parameters.
     pub details: Option<String>,
     /// Other suppliers, prices and links, not part of the cost.
     pub alternatives: Option<String>,

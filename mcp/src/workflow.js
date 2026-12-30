@@ -155,16 +155,13 @@ function installLifecycle({call,brief,pane,button,actions,label,select,dialog,ms
   }
   function editLine(r,c={}){
     const plan=c.plan||{};
-    const title=field(c.title,'text',true),qty=field(plan.quantity),unit=field(plan.unit,'text',true),price=field(amount(plan.unit_kopecks)),
-      supplier=field(plan.supplier),url=field(c.url,'url'),delivery=field(c.delivery_date,'date'),details=text(c.decision),alternatives=text(plan.alternatives);
+    const title=field(c.title,'text',true),purchase=purchaseFields(c);
+    const delivery=field(c.delivery_date,'date'),details=text(c.decision),alternatives=text(plan.alternatives);
     const line=plan.line||crypto.randomUUID();
     form(c.id?'Изменить позицию':'Добавить позицию',[
-      el('small',{},'Тендер '+(r.number||r.id)+' · '+r.title),label('Что купить',title),
-      el('div',{class:'flow-pair'},label('Количество',qty),label('Единица',unit)),
-      label('Цена за единицу, ₽',price),label('Поставщик',supplier),label('Ссылка',url),label('Дата доставки',delivery),
-      label('Характеристики и источник цены',details),label('Альтернативы',alternatives)
-    ],()=>call('tender_item',{id:r.id,line,revision:c.revision||0,title:title.value.trim(),quantity:qty.value||null,
-      unit:unit.value.trim(),unit_kopecks:kopecks(price),supplier:supplier.value||null,url:url.value||null,
+      el('small',{},'Тендер '+(r.number||r.id)+' · '+r.title),label('Что купить',title),purchase.fields,
+      label('Дата доставки',delivery),label('Примечание',details),label('Альтернативы',alternatives)
+    ],()=>call('tender_item',{id:r.id,line,revision:c.revision||0,title:title.value.trim(),...purchase.read(),
       delivery_date:delivery.value||null,details:details.value,alternatives:alternatives.value}));
   }
   function estimate(r){

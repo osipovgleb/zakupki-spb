@@ -226,8 +226,9 @@ must_fail call_tool research_reply "$(jq -c '.text="Другой текст"' <<
 call_tool research_reply "$reply" | jq -e '.revision==4 and .kanzo_warning==null'
 call_tool research_reply "$reply" | jq -e '.duplicate'
 # Test the agent tools against a disposable store, without contacting a model.
-item=$(call_tool tender_item '{"id":"123","line":"ink","title":"Чернила","unit":"шт","quantity":"2","unit_kopecks":100,"revision":0}')
-jq -e '.price_kopecks==200 and .task>0 and .kanzo_warning==null' <<< "$item"
+item=$(call_tool tender_item '{"id":"123","line":"ink","title":"Чернила","unit":"шт","quantity":"2","unit_kopecks":100,"parameters":[{"name":"Объём","value":"70 мл"}],"spec_url":"https://example.org/spec","supplier":"Клякса","url":"https://example.org/ink","revision":0}')
+jq -e '.plan.parameters[0].value=="70 мл" and .plan.spec_url=="https://example.org/spec" and .url=="https://example.org/ink" and .price_kopecks==200 and .task>0 and .kanzo_warning==null' <<< "$item"
+call_tool workspace_search '{"kind":"purchases","on_purchases_board":true,"query":"клякса объём 70 мл"}' | jq -e '.purchases.items|any(.title=="Чернила" and .plan.supplier=="Клякса")'
 must_fail call_tool order_status "$(jq -c '{id:"123",related:.id,revision,status:"ordered"}' <<< "$item")"
 call_tool personal_task '{"id":"123","key":"colour","text":"Уточнить цвет","blocking":true}' | jq -e '.note>0'
 call_tool research_get '{"id":"123"}' | jq -e '.waiting and .events[0].kind=="question" and (.events|any(.kind=="chat_ready")) and .personal_tasks[0].text=="Уточнить цвет" and .related_purchases[0].price_kopecks==200 and .placements[0].status=="doing"'

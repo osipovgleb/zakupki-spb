@@ -37,6 +37,7 @@ pub(crate) struct Edit {
     url: String,
     #[serde(default)]
     price: String,
+    product: Option<common::workflow::Product>,
     #[serde(default)]
     delivery_date: String,
     stage: common::Stage,
@@ -125,7 +126,7 @@ fn build_card(a: &Edit) -> Result<Value> {
     );
     Ok(
         json!({"id":id,"title":a.title,"url":a.url,"revision":a.revision,"stage":a.stage,"decision":a.decision,"decision_url":optional(&a.decision_url),"result":result,
-            "price_kopecks":cents(&a.price)?,"delivery_date":optional(&a.delivery_date)}),
+            "product":a.product,"price_kopecks":cents(&a.price)?,"delivery_date":optional(&a.delivery_date)}),
     )
 }
 
