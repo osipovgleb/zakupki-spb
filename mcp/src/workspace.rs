@@ -14,6 +14,18 @@ use serde_json::{Value, json};
 pub fn router(g: Gateway) -> Router {
     Router::new()
         .route(
+            "/workspace/mascotkit.js",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                        (header::CONTENT_ENCODING, "gzip"),
+                    ],
+                    include_bytes!("mascotkit.js.gz").as_slice(),
+                )
+            }),
+        )
+        .route(
             "/workspace/ui.js",
             get(|| async {
                 (
@@ -56,7 +68,9 @@ pub fn router(g: Gateway) -> Router {
                         "\n",
                         include_str!("agents.css"),
                         "\n",
-                        include_str!("team.css")
+                        include_str!("team.css"),
+                        "\n",
+                        include_str!("mascots.css")
                     ),
                 )
             }),

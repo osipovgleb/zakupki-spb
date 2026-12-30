@@ -42,7 +42,7 @@ function visitItems(events,records,chats){
   });
 }
 function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect,refresh,phases,boardTools}){
-  const personal=brief.personal,models=agentPortraits(),main=$('main');
+  const personal=brief.personal,models=agentPortraits({open,body,dialog,msg}),main=$('main');
   const editor=!!globalThis.__TAURI__?.core?.invoke||!document.querySelector('meta[name=zakaz-desktop]');
   const button=(title,onclick,cls='btn')=>el('button',{type:'button',class:cls,onclick},title);
   const primary=(title,action)=>button(title,action,'btn primary');
@@ -68,7 +68,7 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
   let filter='',capture='',when='',privateNote=false;
   function leave(){
     if(!active)return;
-    version++;clearTimeout(timer);models.stop();dragging=null;
+    version++;clearTimeout(timer);dragging=null;
     buttons[active].removeAttribute('aria-current');active='';
     main.classList.remove('team-active');
     host.hidden=true;host.replaceChildren();
@@ -342,16 +342,15 @@ function installTeam({call,brief,catalog,dialog,body,open,msg,leaveBoard,inspect
         ['Подбирает лоты по интересам и сравнивает предложения.','Сверяет ТЗ, проверяет цены и считает расходы.','Читает договор и приложения, находит риски.'][procurementAgents.findIndex(t=>t.name===a.name)];
       outputs.set(a.name,{work,light});
       grid.append(el('article',{class:'card team-agent'},
-        el('div',{class:'agent-stage'},models.portrait(a.name,true)),
+        models.stage(a.name),
         el('div',{class:'head'},el('strong',{class:'title'},a.name)),muted(topic),light,work,
         row(primary('Поручить',()=>brief({agent:a})),button('Настроить',()=>brief.edit(a)))));
     }
-    models.animate(grid);
     let previous='';
     async function update(){
       if(token!==version)return;
       try{
-        if(document.hidden)return;
+        if(document.hidden&&previous)return;
         const [data,board]=await Promise.all([brief.overview(),call('research_board')]);
         if(token!==version)return;
         const hash=JSON.stringify([data,board.items.map(r=>[r.profile,r.id,r.revision,r.links])]);

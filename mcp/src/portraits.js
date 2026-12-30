@@ -1,136 +1,162 @@
-// Small, local 3D models. A directory owns one animation loop; board avatars
-// are cached stills. There are no downloaded assets or external renderers.
-function agentPortraits(){
-  const reduce=window.matchMedia('(prefers-reduced-motion: reduce)');
-  const cache=new Map();
+// The editor only changes local appearance. Existing agents have stable, unique names.
+function agentPortraits({open,body,dialog,msg}){
   const kinds=['Поиск закупок','Проверка закупки','Проверка договора'];
-  function portrait(name,large=false){
-    const index=kinds.indexOf(name);
-    const hash=Array.from(name).reduce((v,ch)=>(31*v+ch.codePointAt(0))>>>0,0);
-    const kind=index>=0?index:hash%3;
-    const size=large?300:72;
-    const node=el('canvas',{width:size,height:size,class:large?'agent-model':'agent-face','aria-hidden':true,'data-character':kind});
-    if(large)robot(node,0);
-    else{
-      if(!cache.has(kind)){
-        const sample=node.cloneNode();
-        robot(sample,0);cache.set(kind,sample);
+  const shapes={blob:'Зефир',cube:'Куб',triangle:'Треугольник',sphere:'Шар',pill:'Капсула',drop:'Капля',cloud:'Облако',ghost:'Призрак'};
+  const eyes={neutral:'Обычные',calm:'Точки',happy:'Радость',sleepy:'Сонные',squinted:'Прищур',inspecting:'Подмигивание'};
+  const colors=['#76dfbd','#8abaff','#b69afa','#ff9ebc','#ff9665','#ffd462','#c5e971','#faf5ea','#34344b'];
+  const storageKey=name=>'kanzo.mascot.v1.'+name;
+  function defaults(name){
+    const i=kinds.indexOf(name);
+    const n=i>=0?i:Array.from(name).reduce((v,ch)=>(31*v+ch.codePointAt(0))>>>0,0);
+    return {species:Object.keys(shapes)[n%Object.keys(shapes).length],color:colors[i>=0?i*2:n%colors.length],
+      mood:i===2?'calm':'neutral'};
+  }
+  function settings(name){
+    const config=defaults(name);
+    try{
+      const saved=JSON.parse(localStorage.getItem(storageKey(name)));
+      if(saved){
+        for(const [key,options] of Object.entries({species:shapes,mood:eyes})){
+          if(typeof saved[key]==='string'&&Object.hasOwn(options,saved[key]))config[key]=saved[key];
+        }
+        if(typeof saved.color==='string'&&/^#[0-9a-f]{6}$/i.test(saved.color))config.color=saved.color;
       }
-      node.getContext('2d')?.drawImage(cache.get(kind),0,0);
+    }catch{}
+    return config;
+  }
+  const stills=new Map();
+  let kit;
+  async function draw(canvas,config,yaw=-0.24,focus){
+    try{
+      kit??=import('/workspace/mascotkit.js');
+      const {paint}=await kit;
+      await paint(canvas,{...config},yaw,focus);
+    }catch{
+      // A plain avatar also works when the webview has disabled WebGL.
+      const ctx=canvas.getContext('2d');
+      if(!ctx)return;
+      ctx.setTransform(canvas.width/100,0,0,canvas.height/100,0,0);
+      ctx.clearRect(0,0,100,100);
+      ctx.fillStyle=config.color;
+      ctx.beginPath();ctx.arc(50,50,35,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle=parseInt(config.color.slice(3,5),16)<88?'#fff':'#222135';
+      for(const x of [40,60]){
+        ctx.beginPath();ctx.ellipse(x,49,3,5,0,0,Math.PI*2);ctx.fill();
+      }
+      if(dialog.open&&body.contains(canvas))msg('Для просмотра 3D нужен WebGL 2. Сейчас виден только цвет.');
+    }
+  }
+  function portrait(name,large=false){
+    const size=large?300:72;
+    const node=el('canvas',{width:size,height:size,class:large?'agent-model':'agent-face','aria-hidden':true,'data-mascot':name});
+    const config=settings(name);
+    if(large)draw(node,config);
+    else{
+      const key=JSON.stringify(config);
+      if(!stills.has(key)){
+        if(stills.size>=64)stills.delete(stills.keys().next().value);
+        const sample=node.cloneNode();
+        stills.set(key,draw(sample,config).then(()=>sample));
+      }
+      stills.get(key).then(sample=>node.getContext('2d')?.drawImage(sample,0,0));
     }
     return node;
   }
-const meshes=new Map()
-function model(w,h,d,p){
- const key=[w,h,d,p].join(',')
- if(meshes.has(key))return meshes.get(key)
- const polys=[]
- const pow=q=>Math.sign(q)*Math.pow(Math.abs(q),p)
- const vertex=(x,y)=>{
-  const a=x*Math.PI/10,b=y*Math.PI/10
-  return [w*pow(Math.cos(b)*Math.sin(a)),h*pow(Math.sin(b)),d*pow(Math.cos(b)*Math.cos(a))]
- }
- for(let y=-5;y<5;y++)for(let x=-10;x<10;x++){
-  const q=[vertex(x,y),vertex(x+1,y),vertex(x+1,y+1),vertex(x,y+1)]
-  const u=q[2].map((v,i)=>v-q[0][i]),v=q[3].map((a,i)=>a-q[1][i])
-  let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]]
-  const l=Math.hypot(...n)
-  polys.push([q,n.map(a=>a/l)])
- }
- meshes.set(key,polys)
- return polys
-}
-const palette=[[67,137,255],[156,99,246],[26,190,149]]
-function robot(canvas,sec){
- const k=+canvas.dataset.character,big=canvas.width>100,ctx=canvas.getContext('2d')
- if(!ctx)return
- const accent=palette[k],pearl=[228,235,253],dark=[25,39,63],glass=[17,34,55],light=[138,252,255],gold=[255,178,62]
- const t=sec+1.8*k,s=Math.sin(t*1.4),float=big?Math.sin(t*2.1)*3:0
- const yaw=[.24,-.3,-.16][k]+.19*s,tilt=.14+.052*Math.cos(t*1.9)
- const c=Math.cos(yaw),a=Math.sin(yaw),u=Math.cos(tilt),v=Math.sin(tilt)
- const turn=([x,y,z])=>[c*x+a*z,u*y+v*(c*z-a*x),u*(c*z-a*x)-v*y]
- const scale=canvas.width/(big?164:133)
- ctx.setTransform(scale,0,0,scale,canvas.width/2,canvas.width/2+(big?float:14)*scale)
- ctx.clearRect(-110,-110,220,220)
- ctx.lineJoin='round';ctx.lineWidth=.78
- function block(x,y,z,w,h,d,base,p=.53,roll=0){
-  const cs=Math.cos(roll),sn=Math.sin(roll)
-  const rotate=([i,j,l])=>turn([i*cs-j*sn,j*cs+i*sn,l])
-  const [cx,cy]=turn([x,y,z])
-  for(const [q,n] of model(w,h,d,p)){
-   const [nx,ny,nz]=rotate(n)
-   if(nz<=0)continue
-   const lum=-.48*nx-.7*ny+.52*nz
-   const shine=Math.max(0,-.33*nx-.43*ny+.84*nz)**10
-   const intensity=.70+.33*Math.max(lum,0)+.09*nz-.1*ny
-   const rgb=base.map(b=>Math.round(b*intensity+shine*(base===glass?22:47)+Math.max(ny,0)*6))
-   ctx.strokeStyle=ctx.fillStyle='rgb('+rgb.join(',')+')'
-   ctx.beginPath()
-   for(const pt of q){
-    const [rx,ry]=rotate(pt)
-    ctx.lineTo(rx+cx,ry+cy)
-   }
-   ctx.closePath();ctx.fill();ctx.stroke()
+  function stage(name){
+    const label='Изменить маскота · '+name;
+    return el('button',{type:'button',class:'agent-stage mascot-edit',title:label,'aria-label':label,onclick:()=>edit(name)},
+      portrait(name,true),el('span',{},icon('rename')));
   }
- }
- if(big){
-  block(0,26,0,14,10,12,dark)
-  for(const side of [-1,1]){
-   block(side*14,57,0,10,6,14,accent,.62)
-   block(side*33,38+side*s*2,0,7,13,10,accent,.78,side*(.23+.12*s))
-  }
-  block(0,37,0,24,17,17,pearl,.68)
-  block(0,37,15,11,6,3,dark)
-  for(let i=-1;i<=1;i++)block(i*5,37,18,1.25,2.1+i*.52,1,accent)
- }
- if(k===0){
-  block(0,-49,0,2.6,12,2.6,dark)
-  block(0,-61,0,6.5,6.5,6.5,gold,1)
- }else if(k===1){
-  for(const side of [-1,1])block(side*25,-40,0,10,13,11,accent,.4,side*.69)
- }else{
-  block(0,-44,0,12,7,13,dark)
-  block(0,-51,0,8,7,9,accent,.7)
-  block(0,-51,8,4,3,2,gold)
- }
- const side=yaw>0?1:-1
- function ear(i){
-  block(i*41,-13,0,7,15,14,accent,.66)
-  block(i*46,-13,0,3,9,9,pearl,.7)
- }
- ear(side)
- block(0,-13,0,[42,40,41][k],[30,30,29][k],29,k===1?accent:pearl,k===2?.68:.52)
- ear(-side)
- block(0,-12,22,36,24,12,k===1?pearl:accent,.62)
- block(0,-12,26,33,21,11,glass,.62)
- const blink=big&&Math.sin(t*2.15)>.984?1:7
- if(k===2){
-  block(0,-12,36,15,15,5,pearl,1)
-  block(0,-12,39,12,12,5,accent,1)
-  block(1+s*2,-12,43,7,7,3,dark,1)
-  block(-1+s*2,-14,46,2.8,2.8,1.6,light,1)
- }else{
-  for(const i of [-1,1])block(13*i+1.7*s,-13,37,3.9,blink,1.65,light,.84,k===1?i*.1:0)
-  for(let i=-1;i<=1;i++)block(i*2.2,-3-Math.abs(i)*.8,37,1.4,1,1,light,1)
- }
-}
-  let frame;
-  function stop(){cancelAnimationFrame(frame);}
-  function animate(host){
-    stop();
-    let last=0;
-    function draw(t){
-      if(!host.isConnected)return;
-      if(!document.hidden&&!reduce.matches&&t-last>=66){
-        last=t;
-        for(const canvas of host.querySelectorAll('.agent-model')){
-          const rect=canvas.getBoundingClientRect();
-          if(rect.top<innerHeight&&rect.bottom>0)robot(canvas,t/1000);
+  function edit(name){
+    let draft=settings(name),yaw=-0.24;
+    const action=(label,onclick,cls)=>el('button',{type:'button',class:cls,onclick},label);
+    const preview=el('div',{class:'mascot-preview',title:'Потяните, чтобы повернуть. Двойной щелчок вернёт исходный ракурс.'});
+    const options=el('div',{class:'mascot-options'});
+    function render(){
+      const canvas=el('canvas',{width:448,height:448,tabindex:0,'aria-label':'Повернуть фигурку мышью или стрелками'});
+      let start;
+      const turn=angle=>{yaw=angle;draw(canvas,draft,yaw);};
+      canvas.onpointerdown=e=>{
+        canvas.setPointerCapture(e.pointerId);
+        start={x:e.clientX,angle:yaw};
+      };
+      canvas.onpointermove=e=>{
+        if(start&&canvas.hasPointerCapture(e.pointerId))turn(start.angle+(e.clientX-start.x)*0.025);
+      };
+      canvas.onlostpointercapture=()=>{start=null;};
+      canvas.onkeydown=e=>{
+        if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+          e.preventDefault();turn(yaw+(e.key==='ArrowLeft'?-1:1)*0.25);
         }
-      }
-      frame=requestAnimationFrame(draw);
+      };
+      canvas.ondblclick=()=>turn(-0.24);
+      preview.replaceChildren(canvas);
+      turn(yaw);
     }
-    frame=requestAnimationFrame(draw);
+    function choices(label,key,items,example){
+      const current=el('span',{},items[draft[key]]);
+      const group=el('div',{class:'mascot-row',role:'group','aria-label':label});
+      const buttons=[];
+      for(const [value,title] of Object.entries(items)){
+        const sample=el('canvas',{width:96,height:96,'aria-hidden':true});
+        draw(sample,example(value),key==='species'?-0.24:0,key);
+        const button=action(sample,()=>{
+          draft[key]=value;
+          yaw=-0.24;
+          for(const b of buttons)b.setAttribute('aria-pressed',String(b===button));
+          current.textContent=title;
+          render();
+        });
+        button.title=title;
+        button.setAttribute('aria-label',title);
+        button.setAttribute('aria-pressed',String(draft[key]===value));
+        buttons.push(button);
+        group.append(button);
+      }
+      options.append(el('div',{class:'mascot-label'},label,current),group);
+    }
+    function paletteRow(){
+      const custom=el('input',{type:'color',value:draft.color,title:'Свой цвет','aria-label':'Свой цвет'});
+      const value=el('span',{},draft.color.toUpperCase());
+      const row=el('div',{class:'mascot-colors',role:'group','aria-label':'Цвет'});
+      const swatches=colors.map(color=>{
+        const b=action('',()=>choose(color));
+        b.style.backgroundColor=color;
+        b.setAttribute('aria-label',color);
+        b.setAttribute('aria-pressed',String(color===draft.color));
+        return b;
+      });
+      function choose(color){
+        draft.color=custom.value=color;
+        value.textContent=color.toUpperCase();
+        swatches.forEach((b,i)=>b.setAttribute('aria-pressed',String(colors[i]===color)));
+        render();
+      }
+      custom.oninput=()=>choose(custom.value);
+      row.append(...swatches,custom);
+      options.append(el('div',{class:'mascot-label'},'Цвет',value),row);
+    }
+    function controls(){
+      options.replaceChildren();
+      const plain={color:'#adadce',mood:'neutral',species:'sphere'};
+      choices('Форма','species',shapes,species=>({...plain,species}));
+      paletteRow();
+      choices('Глаза','mood',eyes,mood=>({...plain,mood}));
+    }
+    function save(){
+      try{localStorage.setItem(storageKey(name),JSON.stringify(draft));}
+      catch{msg('Не удалось сохранить маскота. Разрешите локальное хранение данных.');return;}
+      for(const canvas of document.querySelectorAll('canvas[data-mascot]')){
+        if(canvas.dataset.mascot===name)canvas.replaceWith(portrait(name,canvas.classList.contains('agent-model')));
+      }
+      dialog.close();
+    }
+    open('Маскот · '+name);
+    body.append(preview,options,el('div',{class:'mascot-actions'},
+      action('Сбросить',()=>{draft=defaults(name);yaw=-0.24;controls();render();}),
+      action('Отмена',()=>dialog.close()),action('Сохранить',save,'do')));
+    controls();
+    render();
   }
-  return {portrait,animate,stop};
+  return {portrait,stage};
 }

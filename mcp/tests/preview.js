@@ -15,7 +15,9 @@ async function main() {
   for (const [route, file] of [['/workspace/ui.js', 'ui.js'], ['/workspace/documents.js', 'documents.js'], ['/workspace/ui.css', 'ui.css'], ['/workspace/i18n/ru.js', 'i18n/ru.js']]) {
     assets.set(route, {type: route.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.resolve(__dirname, '../src', file))});
   }
-  for (const file of ['work.js','portraits.js','team.js','registry.js','catalog.js','discovery.js','agents.js','registry.css','catalog.css','agents.css','team.css']) {
+  assets.set('/workspace/mascotkit.js', {type:'text/javascript',
+    body:require('node:zlib').gunzipSync(fs.readFileSync(path.resolve(__dirname,'../src/mascotkit.js.gz')))});
+  for (const file of ['work.js','portraits.js','team.js','registry.js','catalog.js','discovery.js','agents.js','registry.css','catalog.css','agents.css','team.css','mascots.css']) {
     const suffix=file.split('.')[1];
     const asset=assets.get('/workspace/ui.' + suffix);
     const addition=fs.readFileSync(path.resolve(__dirname, '../src/' + file));
